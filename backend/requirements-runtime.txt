@@ -1,0 +1,11 @@
+# Runtime dependencies from pyproject.toml plus the Windows IANA timezone database.
+alembic>=1.14.0
+fastapi>=0.115.0
+httpx>=0.28.0
+mcp>=2.0.0
+pydantic>=2.10.0
+pydantic-settings>=2.6.0
+pyyaml>=6.0.2
+sqlalchemy>=2.0.36
+uvicorn[standard]>=0.32.0
+tzdata==2026.2

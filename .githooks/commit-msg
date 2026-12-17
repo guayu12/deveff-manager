@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# DevEff Manager commit-msg hook
+# Validates that feature/fix commits reference a Shenbing ticket ID such as [SB-1024].
+# Enable locally with: git config core.hooksPath .githooks
+
+COMMIT_MSG_FILE="$1"
+FIRST_LINE="$(head -n 1 "$COMMIT_MSG_FILE")"
+
+# Allow merge, revert, initial bootstrap, or explicit non-ticket maintenance commits
+if [[ "$FIRST_LINE" =~ ^(Merge|Revert)\  ]] \
+  || [[ "$FIRST_LINE" =~ ^(chore|docs|ci|build|style|test)(\([a-z0-9_-]+\))?:\  ]] \
+  || [[ "$FIRST_LINE" =~ \[NO-TICKET\] ]]; then
+  exit 0
+fi
+
+# Require Shenbing ticket ID format: [SB-1024]
+if [[ "$FIRST_LINE" =~ \[SB-[0-9]+\] ]]; then
+  exit 0
+fi
+
+cat >&2 <<'EOF'
+[DevEff Hook] Commit message must include a Shenbing ticket ID, e.g.:
+  feat: [SB-1024] add cross-test reopen badge to workload card
+  fix: [SB-1038] handle SSO redirect detection in MCP collector
+
+Exemptions:
+  - Merge / Revert commits
+  - chore:/docs:/ci:/build:/style:/test: maintenance commits
+  - Explicit [NO-TICKET] marker for non-requirement changes
+EOF
+exit 1

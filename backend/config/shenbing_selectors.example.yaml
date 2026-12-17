@@ -1,0 +1,199 @@
+# DevEff Manager - Shenbing Page Selectors & Extraction Config Template
+# Copy to backend/config/shenbing_selectors.yaml and adjust for your intranet Shenbing UI.
+# Tip: Run `deveff.bat inspect-snapshot "<URL>"` or `make inspect-snapshot URL="<URL>"` first.
+
+version: 1
+
+target:
+  base_url: "https://tracker.example.test"
+  list_url: "https://tracker.example.test/requirements"
+  # Text or landmark that indicates the requirement list has finished rendering
+  wait_for_text: "需求列表"
+  wait_timeout_ms: 15000
+
+auth_detection:
+  # If post-navigation URL matches any regex, collector aborts immediately with AUTH_REQUIRED
+  sso_url_patterns:
+    - "(?i)/sso(/|\\?|$)"
+    - "(?i)/login(/|\\?|$)"
+    - "(?i)/oauth2?/authorize"
+    - "(?i)/cas/login"
+    - "(?i)passport\\."
+  sso_text_markers:
+    - "统一身份认证"
+    - "扫码登录"
+    - "请输入工号"
+    - "Sign in"
+  authenticated_text_markers:
+    - "需求列表"
+    - "版本"
+
+extraction:
+  # Preferred extraction cascade:
+  # 1. xhr: capture JSON response bodies (part=response-body only) via browser_network_requests
+  # 2. dom_evaluate: extract structured rows via read-only browser_evaluate (format=json)
+  # 3. snapshot_fallback: redacted accessibility snapshot (an empty extraction has status=empty)
+  strategy_order:
+    - api_fetch
+    - xhr
+    - dom_evaluate
+    - snapshot_fallback
+
+  # Supply the source contract in the ignored local selector file before enabling.
+  api_fetch:
+    enabled: false
+    endpoint: ""
+    project_id: ""
+    # Enable only after validating a stable, unfiltered whole-project query.
+    full_project_scope: false
+    method: POST
+    content_type: form
+    headers:
+      X-Requested-With: XMLHttpRequest
+    page_param: page
+    page_size_param: limit
+    page_size: 200
+    max_pages: 50
+    items_path: rows
+    total_path: total
+    params: {}
+    # Missing-from-source detection stays off without an explicit full_sync_scope.
+    include_completed: false
+    # Set the exact server-supported keys and values after inspection; do not guess.
+    completed_extra_params: {}
+    incomplete_extra_params: {}
+    field_mapping:
+      external_id: code
+      source_internal_id: id
+      title: title
+      stage_raw: status
+      owner_name: assignee.name
+
+  activity_fetch:
+    enabled: false
+    # Optional same-origin read endpoint templated with an encoded {id}/{external_id}.
+    endpoint: ""
+    id_path: id
+    method: GET
+    max_items: 20
+    delay_seconds: 0.15
+    items_path: rows
+    time_path: occurredAt
+    from_stage_path: fromStage
+    to_stage_path: toStage
+    duration_path: duration
+
+  xhr:
+    url_patterns: []
+    items_path: "data.items"
+    # Optional total item count path for detecting truncated pagination (marks status=partial)
+    total_path: "data.total"
+    field_mapping:
+      external_id: "code"
+      title: "title"
+      summary: "description"
+      version_code: "version.code"
+      version_status: "version.status"
+      stage_raw: "status"
+      owner_account: "assignee.account"
+      owner_name: "assignee.name"
+      owner_employee_id: "assignee.employeeId"
+      code_reviewer_account: "reviewer.account"
+      code_reviewer_name: "reviewer.name"
+      cross_tester_account: "tester.account"
+      cross_tester_name: "tester.name"
+      planned_start_date: "planStartDate"
+      planned_test_date: "planTestDate"
+      planned_release_date: "planReleaseDate"
+      source_url: "url"
+
+  dom_evaluate:
+    row_selector: "table tbody tr"
+    fields:
+      external_id:
+        selector: "td[data-col='code'], td:nth-child(1)"
+      title:
+        selector: "td[data-col='title'], td:nth-child(2)"
+      version_code:
+        selector: "td[data-col='version'], td:nth-child(3)"
+      stage_raw:
+        selector: "td[data-col='status'], td:nth-child(4)"
+      owner_name:
+        selector: "td[data-col='owner'], td:nth-child(5)"
+      cross_tester_name:
+        selector: "td[data-col='tester'], td:nth-child(6)"
+      planned_release_date:
+        selector: "td[data-col='release_date'], td:nth-child(7)"
+      source_url:
+        selector: "td[data-col='code'] a, td:nth-child(1) a"
+        attr: "href"
+
+  snapshot_fallback:
+    # Keep false by default (must also set MCP_SAVE_RAW_SNAPSHOT=true to write fallback files)
+    save_raw_snapshot: false
+    export_dir: "data/snapshots"
+
+# Map Shenbing raw status strings to DevEff exact 8-stage workflow (longest-key-first matching).
+# Unmapped XHR/API rows are mirrored without a mapped stage and reported in unmapped_count.
+# They must not automatically advance a local stage.
+stage_mapping:
+  "需求澄清": "clarification"
+  "待澄清": "clarification"
+  "评审中": "clarification"
+  "待开发": "clarification"
+  "clarification": "clarification"
+
+  "开发中": "development"
+  "研发中": "development"
+  "返工中": "development"
+  "打回修改": "development"
+  "development": "development"
+
+  "开发自测": "self_test"
+  "自测中": "self_test"
+  "待提测": "self_test"
+  "self_test": "self_test"
+
+  "交叉测试": "cross_test"
+  "联调测试": "cross_test"
+  "测试中": "cross_test"
+  "cross_test": "cross_test"
+
+  "代码评审修改中": "code_review_fix"
+  "代码评审修改": "code_review_fix"
+  "评审修改中": "code_review_fix"
+  "CR修改中": "code_review_fix"
+  "CR修改": "code_review_fix"
+  "code_review_fix": "code_review_fix"
+
+  "代码评审中": "code_review"
+  "代码评审": "code_review"
+  "待评审": "code_review"
+  "CR中": "code_review"
+  "code_review": "code_review"
+
+  "UAT测试中": "uat_test"
+  "UAT测试": "uat_test"
+  "UAT验收": "uat_test"
+  "验收中": "uat_test"
+  "uat_test": "uat_test"
+  "uat_release": "uat_test"
+
+  "生产上线": "prd_release"
+  "待上线": null
+  "生产验收中": null
+  "已上线": "prd_release"
+  "发布完成": "prd_release"
+  "prd_release": "prd_release"
+
+version_status_mapping:
+  "规划中": "planning"
+  "planning": "planning"
+  "开发中": "active"
+  "进行中": "active"
+  "active": "active"
+  "已封板": "frozen"
+  "封板中": "frozen"
+  "frozen": "frozen"
+  "已发布": "released"
+  "released": "released"

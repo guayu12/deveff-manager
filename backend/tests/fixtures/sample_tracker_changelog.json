@@ -1,0 +1,16 @@
+[
+  {
+    "key": 1001,
+    "subject": 90001,
+    "kind": "transition",
+    "event_time": "2024-02-03 09:07:05",
+    "message": "route[生产验收中]=>[完成]"
+  },
+  {
+    "key": 1002,
+    "subject": 90001,
+    "kind": "detail",
+    "event_time": "2024-02-03 09:07:05",
+    "message": "route[生产验收中]=>[完成] hold[3.0d]"
+  }
+]

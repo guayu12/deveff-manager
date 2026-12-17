@@ -1,0 +1,93 @@
+# Local runtime data (SQLite DB, browser SSO profile, raw snapshots, backups, ACP sandbox) — NEVER commit!
+data/*
+!data/.gitkeep
+*.db*
+*.sqlite*
+
+# Local Windows offline browser automation distribution kit — NEVER commit!
+agent-browser-offline-kit/
+
+# Generated Windows deployment archives, manifests and checksums
+/release/
+
+# Multi-agent task orchestration specs, results and probe evidence
+/tasks/
+
+# Secrets & local environment overrides
+.env*
+!backend/.env.example
+/backend/config/shenbing_selectors*.yaml
+/backend/config/shenbing_selectors*.yml
+!/backend/config/shenbing_selectors.example.yaml
+
+# Multi-agent local/private overrides
+AGENTS.local.md
+AGENTS.override.md
+.devin/config.local.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+backend/.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/coverage/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.log
+
+# Local diagnostics, credentials and redistributed build artifacts
+probe_env_report*.json
+probe_env_report*.md
+probe_env_report*.txt
+*.log.*
+*.tmp
+*.bak
+*.har
+Cookies
+sessions/
+snapshots/
+backups/
+logs/
+.npmrc
+.netrc
+.pypirc
+pip.conf
+*.pem
+*.key
+*.pfx
+*.p12
+.aws/
+.ssh/
+.codex/
+credentials.json
+auth.json
+secrets.json
+token.json
+/.agents/*.local.*
+*.tgz
+*.whl
+wheelhouse/
+offline-wheels/
+*.zip
+/dist/
+.coverage.*
+snapshot.html

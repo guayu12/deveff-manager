@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import Engine, inspect, text
+from sqlalchemy.orm import sessionmaker
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from app.api import (
+    ai,
+    defects,
+    health,
+    insights,
+    merge_queue,
+    requirements,
+    sync,
+    uat_support,
+    versions,
+    workbench,
+)
+from app.collector.sync_runner import recover_stale_running_syncs
+from app.core.config import get_settings
+from app.core.database import engine as default_engine
+from app.core.security import verify_local_mutation_origin
+
+
+def create_app(db_engine: Engine | None = None) -> FastAPI:
+    settings = get_settings()
+    active_engine = db_engine or default_engine
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # Enforce SQLite WAL & FK pragmas on startup (schema is managed by Alembic)
+        with active_engine.connect() as conn:
+            if active_engine.dialect.name == "sqlite":
+                conn.execute(text("PRAGMA journal_mode=WAL;"))
+                conn.execute(text("PRAGMA foreign_keys=ON;"))
+                conn.execute(text("PRAGMA busy_timeout=5000;"))
+            has_sync_runs = inspect(conn).has_table("sync_runs")
+        if has_sync_runs:
+            startup_session = sessionmaker(
+                bind=active_engine, autoflush=False, autocommit=False, expire_on_commit=False
+            )
+            with startup_session() as db:
+                recover_stale_running_syncs(db)
+        yield
+
+    app = FastAPI(
+        title="DevEff Manager API",
+        version="0.2.0",
+        description=(
+            "Local-first Phase 1 MVP engineering effectiveness & scheduling workbench "
+            "(FastAPI + SQLite WAL + Offline Playwright MCP + OpenCode ACP)."
+        ),
+        lifespan=lifespan,
+    )
+
+    # Prevent DNS rebinding against 127.0.0.1 local service
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=["127.0.0.1", "localhost", "testserver"],
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    api_prefix = "/api/v1"
+    csrf_deps = [Depends(verify_local_mutation_origin)]
+    app.include_router(health.router, prefix=api_prefix)
+    app.include_router(sync.router, prefix=api_prefix, dependencies=csrf_deps)
+    app.include_router(workbench.router, prefix=api_prefix)
+    app.include_router(requirements.router, prefix=api_prefix, dependencies=csrf_deps)
+    app.include_router(versions.router, prefix=api_prefix)
+    app.include_router(merge_queue.router, prefix=api_prefix, dependencies=csrf_deps)
+    app.include_router(defects.router, prefix=api_prefix, dependencies=csrf_deps)
+    app.include_router(uat_support.router, prefix=api_prefix, dependencies=csrf_deps)
+    app.include_router(ai.router, prefix=api_prefix, dependencies=csrf_deps)
+    app.include_router(insights.router, prefix=api_prefix)
+
+    # Optional single-process mode: serve prebuilt frontend/dist when enabled and present
+    if settings.serve_frontend_dist and settings.frontend_dist_dir.exists():
+        favicon = settings.frontend_dist_dir / "favicon.svg"
+        if favicon.is_file():
+            @app.get("/favicon.ico", include_in_schema=False)
+            def legacy_favicon() -> FileResponse:
+                return FileResponse(favicon, media_type="image/svg+xml")
+
+        app.mount(
+            "/",
+            StaticFiles(directory=str(settings.frontend_dist_dir), html=True),
+            name="frontend-static",
+        )
+
+    return app
+
+
+app = create_app()

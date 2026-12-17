@@ -1,0 +1,227 @@
+import type {
+  AcpStatusResponse,
+  AiReportGenerateRequest,
+  AiReportResponse,
+  DefectCreateRequest,
+  DefectResponse,
+  DefectStatus,
+  LocalRequirementCreate,
+  LocalRequirementChoice,
+  MergeBatchResolve,
+  MergeCandidate,
+  MergeQueue,
+  MergeQueueSummary,
+  MergeResolve,
+  MirrorItem,
+  MirrorLinkRequest,
+  VersionBrief,
+  VersionPatch,
+  VersionCreate,
+  RequirementDetailResponse,
+  RequirementPatchRequest,
+  RequirementTimelineResponse,
+  StageName,
+  SyncRunResponse,
+  SyncStatusResponse,
+  TriggerableSyncMode,
+  UatSupportCreateRequest,
+  UatSupportListResponse,
+  UatSupportPatchRequest,
+  UatSupportResponse,
+  UatSupportStatus,
+  WorkbenchScheduleResponse,
+  WorkbenchSummaryResponse,
+  WorkbenchWorkloadResponse,
+} from './types';
+
+const API_BASE = '/api/v1';
+
+interface FastApiValidationError {
+  loc?: Array<string | number>;
+  msg?: string;
+}
+
+function formatErrorDetail(detail: unknown, fallback: string): string {
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail.trim();
+  }
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          const entry = item as FastApiValidationError;
+          const loc = Array.isArray(entry.loc)
+            ? entry.loc.filter((part) => part !== 'body').join('.')
+            : '';
+          const msg = entry.msg ?? JSON.stringify(item);
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return String(item);
+      })
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join('；');
+  }
+  if (detail && typeof detail === 'object') {
+    if ('message' in detail && typeof detail.message === 'string') {
+      const ids = 'candidate_ids' in detail && Array.isArray(detail.candidate_ids)
+        ? detail.candidate_ids.join('、')
+        : 'candidate_id' in detail && typeof detail.candidate_id === 'number'
+          ? String(detail.candidate_id)
+          : '';
+      return ids ? `${detail.message}（待合并项 ${ids}）` : detail.message;
+    }
+    return JSON.stringify(detail);
+  }
+  return fallback;
+}
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+
+  if (!res.ok) {
+    const fallback = `${res.status} ${res.statusText}`;
+    let detail = fallback;
+    try {
+      const body = (await res.json()) as { detail?: unknown };
+      if (body && body.detail !== undefined) {
+        detail = formatErrorDetail(body.detail, fallback);
+      }
+    } catch {
+      // Fallback to HTTP status text
+    }
+    throw new ApiError(detail, res.status);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  getSyncStatus: () => requestJson<SyncStatusResponse>('/sync/status'),
+
+  triggerSync: (mode: TriggerableSyncMode, includeFinished?: boolean) =>
+    requestJson<SyncRunResponse>('/sync/trigger', {
+      method: 'POST',
+      body: JSON.stringify({ mode, include_completed: includeFinished }),
+    }),
+
+  getMergeQueue: () => requestJson<MergeQueue>('/merge-queue'),
+  getMergeQueueSummary: () => requestJson<MergeQueueSummary>('/merge-queue/summary'),
+  searchRequirements: (q: string, unassigned: boolean, includeArchived: boolean) =>
+    requestJson<LocalRequirementChoice[]>(`/requirements?${new URLSearchParams({
+      q, unassigned_only: String(unassigned), include_archived: String(includeArchived),
+    })}`),
+  resolveMerge: (id: number, payload: MergeResolve) =>
+    requestJson<MergeCandidate>(`/merge-queue/${id}/resolve`, {
+      method: 'POST', body: JSON.stringify(payload),
+    }),
+  resolveMergeBatch: (payload: MergeBatchResolve) =>
+    requestJson<{ resolved_count: number }>('/merge-queue/batch-resolve', {
+      method: 'POST', body: JSON.stringify(payload),
+    }),
+  getUnlinkedMirrors: () => requestJson<MirrorItem[]>('/mirror-items?linked_status=unlinked'),
+  createLocalRequirement: (payload: LocalRequirementCreate) =>
+    requestJson<RequirementDetailResponse>('/requirements', {
+      method: 'POST', body: JSON.stringify(payload),
+    }),
+  linkShenbing: (id: number, payload: MirrorLinkRequest) =>
+    requestJson<RequirementDetailResponse>(`/requirements/${id}/link-shenbing`, {
+      method: 'POST', body: JSON.stringify(payload),
+    }),
+  patchVersion: (id: number, payload: VersionPatch) =>
+    requestJson<VersionBrief>(`/versions/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  listVersions: () => requestJson<VersionBrief[]>('/versions'),
+  createVersion: (payload: VersionCreate) =>
+    requestJson<VersionBrief>('/versions', { method: 'POST', body: JSON.stringify(payload) }),
+
+  getWorkbenchSummary: () => requestJson<WorkbenchSummaryResponse>('/workbench/summary'),
+
+  getWorkbenchWorkload: (params?: {
+    version_id?: number | null;
+    stage?: StageName | null;
+    alerts_only?: boolean;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.version_id) query.set('version_id', String(params.version_id));
+    if (params?.stage) query.set('stage', params.stage);
+    if (params?.alerts_only) query.set('alerts_only', 'true');
+    const qs = query.toString();
+    return requestJson<WorkbenchWorkloadResponse>(`/workbench/workload${qs ? `?${qs}` : ''}`);
+  },
+
+  getWorkbenchSchedule: (weeks = 4, versionId?: number | null) => {
+    const query = new URLSearchParams({ weeks: String(weeks) });
+    if (versionId) query.set('version_id', String(versionId));
+    return requestJson<WorkbenchScheduleResponse>(`/workbench/schedule?${query.toString()}`);
+  },
+
+  getRequirementTimeline: (id: number) =>
+    requestJson<RequirementTimelineResponse>(`/requirements/${id}/timeline`),
+
+  patchRequirement: (id: number, payload: RequirementPatchRequest) =>
+    requestJson<RequirementDetailResponse>(`/requirements/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  createDefect: (requirementId: number, payload: DefectCreateRequest) =>
+    requestJson<DefectResponse>(`/requirements/${requirementId}/defects`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  patchDefectStatus: (defectId: number, status: DefectStatus) =>
+    requestJson<DefectResponse>(`/defects/${defectId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  // UAT test support work items
+  listUatSupport: (params?: {
+    version_id?: number | null;
+    assignee_id?: number | null;
+    status?: UatSupportStatus | null;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.version_id) query.set('version_id', String(params.version_id));
+    if (params?.assignee_id) query.set('assignee_id', String(params.assignee_id));
+    if (params?.status) query.set('status', params.status);
+    const qs = query.toString();
+    return requestJson<UatSupportListResponse>(`/uat-support${qs ? `?${qs}` : ''}`);
+  },
+
+  createUatSupport: (payload: UatSupportCreateRequest) =>
+    requestJson<UatSupportResponse>('/uat-support', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  patchUatSupport: (itemId: number, payload: UatSupportPatchRequest) =>
+    requestJson<UatSupportResponse>(`/uat-support/${itemId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  // OpenCode ACP AI endpoints
+  getAcpStatus: () => requestJson<AcpStatusResponse>('/ai/acp/status'),
+
+  generateAiReport: (payload: AiReportGenerateRequest) =>
+    requestJson<AiReportResponse>('/ai/reports/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listAiReports: () => requestJson<AiReportResponse[]>('/ai/reports?limit=20'),
+};

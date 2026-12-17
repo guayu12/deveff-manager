@@ -1,0 +1,40 @@
+{
+  "number": 9001,
+  "key": 90001,
+  "caption": "合成采集样本",
+  "phase_name": "完成",
+  "phase": {
+    "key": 700,
+    "label": "完成"
+  },
+  "scope": {
+    "key": 9901
+  },
+  "edition": {
+    "label": "DEMO-SYS1.48.0"
+  },
+  "attributes": [
+    {
+      "label": "engineers",
+      "data": [
+        {
+          "key": 101,
+          "login": "sample-dev-01",
+          "display": "示例研发"
+        }
+      ]
+    },
+    {
+      "label": "checks",
+      "data": "2024-02-01 16:00:00"
+    }
+  ],
+  "handler": {
+    "key": 102,
+    "login": "sample-oncall",
+    "display": "示例处理人"
+  },
+  "starts": "2024-02-01",
+  "due": "2024-02-09",
+  "finished": "2024-02-03 09:07:05"
+}

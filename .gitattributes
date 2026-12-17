@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+# Windows CMD batch files must keep CRLF line endings
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Shell scripts, git hooks, and Makefile must keep LF for macOS & Windows Git Bash
+*.sh text eol=lf
+.githooks/* text eol=lf
+Makefile text eol=lf
