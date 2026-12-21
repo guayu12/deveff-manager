@@ -195,6 +195,7 @@ it('renders the full overview without personal columns', async () => {
   expect(screen.getAllByText('25.0%').length).toBeGreaterThan(1);
   expect(screen.getByText('新增 / 已闭环为所选周期内，未闭环为当前快照')).toBeVisible();
   expect(screen.getByRole('table', { name: '协同贡献按类型' })).toHaveTextContent('交叉测试');
+  expect(screen.getByRole('table', { name: 'UAT 支持按分类' })).toHaveTextContent('已完成预估工时');
   const text = document.body.textContent ?? '';
   for (const word of ['负责人', '排名', '排行榜 Top', '报告人', '处理人']) expect(text).not.toContain(word);
 });
@@ -244,7 +245,7 @@ it('registers and deletes deployments', async () => {
   await waitFor(() => expect(deployments.mock.calls.length).toBeGreaterThan(1));
 
   fireEvent.click(screen.getByRole('button', { name: '删除部署记录 2026.03.0 #5' }));
-  expect(confirm).toHaveBeenCalled();
+  expect(confirm.mock.calls[0][0]).toMatch(/2026\.03\.0 · prod · /);
   await waitFor(() => expect(remove).toHaveBeenCalledWith(5));
 });
 
@@ -270,4 +271,37 @@ it('copies and exports the markdown summary', async () => {
   await waitFor(() => expect(click).toHaveBeenCalled());
   expect(revokeUrl).toHaveBeenCalledWith('blob:mock');
   expect(await screen.findByText('已导出 view-b-review-2026-02-17_2026-03-18.md')).toBeVisible();
+});
+
+it('scopes deployments to the selected version, preselects it and cancels deletes', async () => {
+  const { deployments } = setup();
+  const remove = vi.spyOn(api, 'deleteDeployment').mockResolvedValue(undefined);
+  vi.spyOn(window, 'confirm').mockReturnValue(false);
+  await waitFor(() => expect(deployments).toHaveBeenCalledWith(null));
+  expect(screen.getByText('最近 20 条（不限统计周期，含 staging）')).toBeVisible();
+
+  await screen.findByRole('option', { name: '2026.03.0' });
+  fireEvent.change(screen.getByLabelText('版本'), { target: { value: '1' } });
+  await waitFor(() => expect(deployments).toHaveBeenLastCalledWith(1));
+
+  fireEvent.click(await screen.findByRole('button', { name: '删除部署记录 2026.03.0 #5' }));
+  expect(window.confirm).toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: '登记生产部署' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByLabelText('版本')).toHaveValue('1');
+});
+
+it('disables deployment registration when versions fail to load', async () => {
+  vi.spyOn(api, 'getInsightsOverview').mockResolvedValue(build(true));
+  vi.spyOn(api, 'listDeployments').mockResolvedValue([]);
+  vi.spyOn(api, 'listVersions').mockRejectedValue(new ApiError('500 Internal Server Error', 500));
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <InsightsPage />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText('版本列表加载失败，暂无法登记生产部署，请刷新后重试。')).toHaveAttribute('role', 'alert');
+  expect(screen.getByRole('button', { name: '登记生产部署' })).toBeDisabled();
 });

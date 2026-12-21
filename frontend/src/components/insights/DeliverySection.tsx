@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Trash2 } from 'lucide-react';
 import { useCreateDeployment, useDeleteDeployment, useDeployments } from '../../api/hooks';
 import { ApiError } from '../../api/client';
-import type { DeploymentEnvironment, InsightsDelivery, VersionBrief } from '../../api/types';
+import type { DeploymentEnvironment, DeploymentResponse, InsightsDelivery, VersionBrief } from '../../api/types';
 import { WorkbenchDialog } from '../WorkbenchDialog';
 import {
   NO_DATA,
@@ -17,9 +17,13 @@ function localInputValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function DeploymentDialog({ versions, onClose }: { versions: VersionBrief[]; onClose: () => void }) {
+function DeploymentDialog({ versions, initialVersionId, onClose }: {
+  versions: VersionBrief[];
+  initialVersionId: number | null;
+  onClose: () => void;
+}) {
   const create = useCreateDeployment();
-  const [versionId, setVersionId] = useState('');
+  const [versionId, setVersionId] = useState(initialVersionId ? String(initialVersionId) : '');
   const [environment, setEnvironment] = useState<DeploymentEnvironment>('prod');
   const [unplanned, setUnplanned] = useState(false);
   const [deployedAt, setDeployedAt] = useState(() => localInputValue(new Date()));
@@ -75,13 +79,20 @@ function DeploymentDialog({ versions, onClose }: { versions: VersionBrief[]; onC
   );
 }
 
-export function DeliverySection({ delivery, versions }: { delivery: InsightsDelivery; versions: VersionBrief[] }) {
-  const deployments = useDeployments();
+export function DeliverySection({ delivery, versions, versionId, versionsLoading, versionsError }: {
+  delivery: InsightsDelivery;
+  versions: VersionBrief[];
+  versionId: number | null;
+  versionsLoading: boolean;
+  versionsError: boolean;
+}) {
+  const deployments = useDeployments(versionId);
   const remove = useDeleteDeployment();
   const [open, setOpen] = useState(false);
 
-  function confirmDelete(id: number, versionCode: string) {
-    if (window.confirm(`确认删除 ${versionCode} 的部署记录？`)) remove.mutate(id);
+  function confirmDelete(d: DeploymentResponse) {
+    const label = `${d.version_code} · ${d.environment} · ${formatDateTime(d.deployed_at)}`;
+    if (window.confirm(`确认删除部署记录：${label}？`)) remove.mutate(d.id);
   }
 
   return (
@@ -92,10 +103,18 @@ export function DeliverySection({ delivery, versions }: { delivery: InsightsDeli
           <Kpi label="生产部署 D" value={String(delivery.deployments_total)} />
           <Kpi label="非计划返工 U" value={String(delivery.unplanned_rework)} />
         </div>
-        <button type="button" onClick={() => setOpen(true)} className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white">
+        <button
+          type="button"
+          disabled={versionsLoading || versionsError}
+          onClick={() => setOpen(true)}
+          className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+        >
           登记生产部署
         </button>
       </div>
+      {versionsError && (
+        <p role="alert" className="text-xs text-rose-700">版本列表加载失败，暂无法登记生产部署，请刷新后重试。</p>
+      )}
 
       <DataTable
         caption="版本级部署返工率"
@@ -114,8 +133,10 @@ export function DeliverySection({ delivery, versions }: { delivery: InsightsDeli
 
       <div className="space-y-1">
         <SubTitle>最近部署记录</SubTitle>
+        <p className="text-[11px] text-slate-500">最近 20 条（不限统计周期，含 staging）{versionId ? '，仅当前所选版本' : ''}</p>
+        {deployments.isLoading && <p role="status" className="text-xs text-slate-500">正在加载部署记录…</p>}
         {deployments.error && <p role="alert" className="text-xs text-rose-700">{deployments.error.message}</p>}
-        {remove.error && <p role="alert" className="text-xs text-rose-700">{remove.error.message}</p>}
+        {remove.error && <p role="alert" className="text-xs text-rose-700">删除失败：{remove.error.message}</p>}
         <DataTable
           caption="最近部署记录"
           head={['版本', '环境', '非计划', '部署时间', '备注', '操作']}
@@ -132,8 +153,9 @@ export function DeliverySection({ delivery, versions }: { delivery: InsightsDeli
                 <button
                   type="button"
                   aria-label={`删除部署记录 ${d.version_code} #${d.id}`}
-                  onClick={() => confirmDelete(d.id, d.version_code)}
-                  className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-rose-700"
+                  disabled={remove.isPending}
+                  onClick={() => confirmDelete(d)}
+                  className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-rose-700 disabled:opacity-50"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -143,7 +165,7 @@ export function DeliverySection({ delivery, versions }: { delivery: InsightsDeli
         </DataTable>
       </div>
 
-      {open && <DeploymentDialog versions={versions} onClose={() => setOpen(false)} />}
+      {open && <DeploymentDialog versions={versions} initialVersionId={versionId} onClose={() => setOpen(false)} />}
     </Section>
   );
 }

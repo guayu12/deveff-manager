@@ -4,14 +4,14 @@ import { Cell, DataTable, Kpi, Section, SubTitle } from './InsightsUi';
 
 export function CollaborationSection({ collaboration }: { collaboration: InsightsCollaboration }) {
   const { uat_support: uat, credits } = collaboration;
-  const head = ['新增', '已完成', '已完成工时', '待处理', '待处理预估工时'];
+  const head = ['新增', '已完成', '已完成预估工时', '待处理', '待处理预估工时'];
   const metrics = (m: UatSupportMetrics) => [m.created_count, m.resolved_count, m.resolved_hours, m.open_count, m.open_estimated_hours];
   return (
     <Section id="insights-collab-title" title="协同与 UAT 支持" hint="团队聚合口径；待处理为当前快照">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Kpi label="UAT 支持新增" value={String(uat.created_count)} />
         <Kpi label="已完成" value={String(uat.resolved_count)} />
-        <Kpi label="已完成工时" value={`${uat.resolved_hours}h`} />
+        <Kpi label="已完成预估工时" value={`${uat.resolved_hours}h`} />
         <Kpi label="待处理" value={String(uat.open_count)} />
         <Kpi label="待处理预估工时" value={`${uat.open_estimated_hours}h`} />
       </div>

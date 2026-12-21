@@ -319,11 +319,15 @@ export function useInsightsOverview(params: InsightsQueryParams, enabled: boolea
     queryKey: ['insights', 'overview', params],
     queryFn: () => api.getInsightsOverview(params),
     enabled,
+    staleTime: 0,
   });
 }
 
-export function useDeployments() {
-  return useQuery({ queryKey: ['deployments'], queryFn: api.listDeployments });
+export function useDeployments(versionId: number | null) {
+  return useQuery({
+    queryKey: ['deployments', versionId],
+    queryFn: () => api.listDeployments(versionId),
+  });
 }
 
 function useRefreshDeployments() {

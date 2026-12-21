@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.constants import (
     BAD_CASE_REASON_LABELS_ZH,
+    CREDIT_TYPE_LABELS_ZH,
     DEFECT_STAGE_LABELS_ZH,
     DEV_CAPACITY_RELEASED_STAGES,
     HIGH_SEVERITY_DEFECT_AGING_WORKDAYS,
@@ -506,6 +507,7 @@ def _build_quality(
     requirements: Sequence[Requirement],
     events_by_req: dict[int, list[RequirementStageEvent]],
     defects: Sequence[Defect],
+    all_defects: Sequence[Defect],
     all_reqs: dict[int, Requirement],
     start: date,
     end: date,
@@ -538,7 +540,7 @@ def _build_quality(
     )
 
     bad_cases, bad_case_total = _build_bad_cases(
-        scope, requirements, reopens_by_req, tags_by_req, defects
+        scope, requirements, reopens_by_req, tags_by_req, all_defects
     )
     return InsightsQuality(
         rework_tags=ReworkTagSummary(
@@ -690,7 +692,8 @@ def build_insights_overview(
     for event in db.scalars(select(RequirementStageEvent)):
         if event.requirement_id in scoped_ids:
             events_by_req[event.requirement_id].append(event)
-    defects = [d for d in db.scalars(select(Defect)) if scope.in_scope(d.version_id)]
+    all_defects = list(db.scalars(select(Defect)))
+    defects = [d for d in all_defects if scope.in_scope(d.version_id)]
     reqs_by_id = {r.id: r for r in all_requirements}
 
     filters = InsightsFilters(
@@ -709,7 +712,8 @@ def build_insights_overview(
         filters=filters,
         flow=_build_flow(scope, requirements, events_by_req),
         quality=_build_quality(
-            scope, requirements, events_by_req, defects, reqs_by_id, start, end, generated_at
+            scope, requirements, events_by_req, defects, all_defects, reqs_by_id, start, end,
+            generated_at,
         ),
         delivery=_build_delivery(scope, list(db.scalars(select(Deployment)))),
         collaboration=_build_collaboration(
@@ -887,7 +891,7 @@ def render_insights_markdown(overview: InsightsOverviewResponse) -> str:
         "## 4. 非编码协同与 UAT 支持",
         "",
         f"- UAT 支持：新增 {uat.created_count}，已完成 {uat.resolved_count}"
-        f"（{uat.resolved_hours:g} 小时），待处理 {uat.open_count}"
+        f"（已完成预估工时 {uat.resolved_hours:g} 小时），待处理 {uat.open_count}"
         f"（预估 {uat.open_estimated_hours:g} 小时）",
     ]
     lines += [
@@ -898,7 +902,8 @@ def render_insights_markdown(overview: InsightsOverviewResponse) -> str:
     if not collab.credits.by_type:
         lines.append("  - 暂无数据")
     lines += [
-        f"  - {c.credit_type}：{c.count} 条 / 权重 {c.weight_total:g}"
+        f"  - {CREDIT_TYPE_LABELS_ZH.get(c.credit_type, c.credit_type)}："
+        f"{c.count} 条 / 权重 {c.weight_total:g}"
         for c in collab.credits.by_type
     ]
     lines += ["", "本摘要仅含团队 / 版本 / 需求事项级聚合，不含任何个人排名。", ""]

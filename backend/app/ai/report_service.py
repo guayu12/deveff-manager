@@ -181,7 +181,7 @@ def build_report_context(
     defects_resolved_in_period = [
         d
         for d in all_defects
-        if d.status == "closed" and d.resolved_at is not None
+        if d.status not in OPEN_DEFECT_STATUSES and d.resolved_at is not None
         and utc_start <= ensure_utc(d.resolved_at) < utc_end_excl
     ]
     open_defects = [d for d in all_defects if d.status in OPEN_DEFECT_STATUSES]

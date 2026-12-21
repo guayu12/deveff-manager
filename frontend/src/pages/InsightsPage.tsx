@@ -40,7 +40,13 @@ export function InsightsPage() {
         <>
           <FlowSection flow={data.flow} />
           <QualitySection quality={data.quality} />
-          <DeliverySection delivery={data.delivery} versions={versions.data ?? []} />
+          <DeliverySection
+            delivery={data.delivery}
+            versions={versions.data ?? []}
+            versionId={filters.versionId ? Number(filters.versionId) : null}
+            versionsLoading={versions.isLoading}
+            versionsError={versions.isError}
+          />
           <CollaborationSection collaboration={data.collaboration} />
         </>
       )}

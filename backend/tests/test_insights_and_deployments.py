@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai.report_service import build_report_context
 from app.models import (
     CollaborationCredit,
     Defect,
@@ -27,6 +28,7 @@ from app.services.insights_service import (
     replay_dwell_samples,
     resolve_insights_period,
 )
+from app.services.mirror_merge_service import change_requirement_version
 
 NOW = datetime(2026, 3, 18, 4, 0, tzinfo=UTC)  # Wed 2026-03-18 12:00 Asia/Shanghai
 EVIL = {"Origin": "http://evil.example.test"}
@@ -590,3 +592,79 @@ def test_deployments_crud_and_csrf(client: TestClient, db_session: Session) -> N
     assert client.delete(f"/api/v1/deployments/{first['id']}", headers=EVIL).status_code == 403
     assert client.delete(f"/api/v1/deployments/{first['id']}", headers=LOCAL).status_code == 204
     assert client.delete(f"/api/v1/deployments/{first['id']}").status_code == 404
+
+
+def test_bad_case_follows_requirement_across_versions(db_session: Session) -> None:
+    a = add_version(db_session, "2026.03.0")
+    b = add_version(db_session, "2026.04.0")
+    backlog = add_version(db_session, "2026.88.0", version_kind="closed_backlog")
+    req = add_req(db_session, "M1", a)
+    db_session.add(Defect(
+        requirement_id=req.id, version_id=a.id, stage_found="prod_7d", severity="P1",
+        title="线上热修", is_hotfix=True, status="closed", created_at=bj(3, 16),
+        resolved_at=bj(3, 17),
+    ))
+    db_session.commit()
+    change_requirement_version(db_session, req, b, migrate_open_children=True)
+    db_session.commit()
+
+    def view(**kw: Any) -> tuple[int, int]:
+        quality = overview(db_session, **kw).quality
+        return quality.defects.escaped_count, quality.bad_case_total
+
+    assert view() == (1, 1)
+    assert view(version_id=a.id) == (1, 0)
+    assert view(version_id=b.id) == (0, 1)
+    moved = overview(db_session, version_id=b.id)
+    item = moved.quality.bad_cases[0]
+    assert item.reasons == ["prod_escape", "hotfix"]
+    assert (item.defects.total, item.defects.prod_escaped_count, item.defects.hotfix_count) == (
+        1, 1, 1,
+    )
+    assert item.defects.highlights == ["[P1·线上7天] 线上热修"]
+    row = "| #M1 | 需求M1 | 2026.04.0 | 线上逃逸缺陷、热修关联 |"
+    assert row in render_insights_markdown(moved)
+
+    change_requirement_version(db_session, req, backlog, migrate_open_children=True)
+    db_session.commit()
+    assert view() == (1, 0)
+    assert view(include_closed_backlog=True) == (1, 1)
+    assert view(version_id=backlog.id) == (0, 1)
+
+    change_requirement_version(db_session, req, None, migrate_open_children=True)
+    db_session.commit()
+    assert view() == (1, 1)
+    assert view(version_id=a.id) == (1, 0)
+
+
+def test_markdown_labels_credit_types_and_estimated_hours(db_session: Session) -> None:
+    user = UserIdentity(employee_id="E2", name="协作者", shenbing_account="acct2")
+    db_session.add(user)
+    db_session.commit()
+    for ctype in ("defect_detection", "uat_support", "clarification_risk"):
+        db_session.add(CollaborationCredit(
+            user_id=user.id, credit_type=ctype, weight=1.0, recorded_at=bj(3, 16),
+        ))
+    db_session.commit()
+    text = render_insights_markdown(overview(db_session))
+    assert "  - 缺陷检出：1 条" in text and "  - UAT 支持：1 条" in text
+    assert "  - clarification_risk：1 条" in text
+    assert "defect_detection" not in text and "  - uat_support" not in text
+    assert "已完成预估工时 0 小时" in text
+
+
+def test_weekly_report_counts_resolved_defects_as_closed(db_session: Session) -> None:
+    version = add_version(db_session, "2026.03.0")
+    req = add_req(db_session, "W1", version)
+    for status, resolved in (("resolved", bj(3, 16)), ("closed", bj(3, 17)), ("open", None)):
+        db_session.add(Defect(
+            requirement_id=req.id, version_id=version.id, stage_found="uat_test",
+            severity="P2", title=f"缺陷-{status}", status=status, created_at=bj(3, 13),
+            resolved_at=resolved,
+        ))
+    db_session.commit()
+    ctx = build_report_context(
+        db_session, report_type="weekly",
+        period_start=date(2026, 3, 12), period_end=date(2026, 3, 18),
+    )
+    assert ctx["period_delta"]["defects_resolved"] == 2

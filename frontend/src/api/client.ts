@@ -267,7 +267,10 @@ export const api = {
     requestJson<InsightsOverviewResponse>(`/insights/overview?${insightsQuery(params)}`),
   getInsightsMarkdown: (params: InsightsQueryParams) =>
     requestJson<InsightsMarkdownResponse>(`/insights/overview/markdown?${insightsQuery(params)}`),
-  listDeployments: () => requestJson<DeploymentResponse[]>('/deployments?limit=20'),
+  listDeployments: (versionId?: number | null) =>
+    requestJson<DeploymentResponse[]>(`/deployments?${new URLSearchParams({
+      limit: '20', ...(versionId ? { version_id: String(versionId) } : {}),
+    })}`),
   createDeployment: (payload: DeploymentCreate) =>
     requestJson<DeploymentResponse>('/deployments', { method: 'POST', body: JSON.stringify(payload) }),
   deleteDeployment: (id: number) =>

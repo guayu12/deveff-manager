@@ -127,3 +127,9 @@ BAD_CASE_REASON_LABELS_ZH: dict[str, str] = {
     "prod_escape": "线上逃逸缺陷",
     "hotfix": "热修关联",
 }
+CREDIT_TYPE_LABELS_ZH: dict[str, str] = {
+    "defect_detection": "缺陷检出",
+    "uat_support": "UAT 支持",
+    "code_review": "代码评审",
+    "cross_test": "交叉测试",
+}
