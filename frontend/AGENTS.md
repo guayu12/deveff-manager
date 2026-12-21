@@ -19,5 +19,5 @@ Applies to all React, TypeScript, Vite, Tailwind CSS, and Vitest code under `fro
 - **AI Center (`AiAssistantPage` — OpenCode ACP)**:
   - Shows ACP connection status (`opencode_acp` vs `mock_acp`, zero direct LLM APIs).
   - Daily / Weekly / Monthly report generator with deterministic template toggle (`use_ai_polish`), `template_only` / `rejected_ethics` badge handling, Markdown view, copy, and history.
-- **View B (`InsightsPlaceholderPage`)**: Phase 2/3 analytics & manager-only 4D calibration guardrails.
+- **View B (`InsightsPage`)**: team-level insights (flow, quality, DORA deployments, UAT support) from `/insights/overview` with period/version filters, Markdown copy/export and deployment registration; `null` metrics show `样本不足`/`暂无数据`, never `0%`; no personal columns or rankings; Phase 3 cards stay placeholders.
 - **Error Formatting & Hard Redlines**: Parse FastAPI string & Pydantic validation array (`422`) error payloads cleanly (never render `[object Object]`); distinguish query errors from empty states; never render public individual rankings, scoreboards, or PowerShell instructions (always show CMD `deveff.bat` / Git Bash `scripts/deveff.sh`).

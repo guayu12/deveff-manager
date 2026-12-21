@@ -109,3 +109,21 @@ REPEAT_REOPEN_WINDOW_HOURS = 24.0
 REPEAT_REOPEN_RECENCY_HOURS = 72.0
 REPEAT_REOPEN_THRESHOLD = 2
 VERSION_DEFECT_PER_DEV_REDLINE = 3.0
+
+NON_FLOW_EVENT_TYPES: tuple[str, ...] = ("baseline_import", "evidence_backfill", "correction")
+HIGH_SEVERITY_DEFECT_AGING_WORKDAYS = 3.0
+DEFECT_STAGE_LABELS_ZH: dict[str, str] = {
+    "cross_test": "交叉测试",
+    "code_review": "代码评审",
+    "uat_test": "UAT测试",
+    "uat_acceptance": "UAT验收",
+    "prod_7d": "线上7天",
+    "prod_14d": "线上14天",
+    "prod_30d": "线上30天",
+}
+BAD_CASE_REASON_LABELS_ZH: dict[str, str] = {
+    "multi_reopen": "多次打回",
+    "multi_rework_tags": "返工标签≥2",
+    "prod_escape": "线上逃逸缺陷",
+    "hotfix": "热修关联",
+}

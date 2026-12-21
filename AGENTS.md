@@ -17,9 +17,9 @@ Developed & tested on **macOS**; deployed & run on **Windows 10 x64 intranet hos
 | `backend/app/main.py` | FastAPI entrypoint, CORS/TrustedHost/CSRF, SQLite WAL startup, stale sync recovery, optional `frontend/dist` hosting |
 | `backend/app/core/` | `config.py`, `database.py` (SQLite WAL + online backup), `security.py` (manager token + CSRF), `time_utils.py` (`Asia/Shanghai` workdays), `redaction.py`, `platform_utils.py` |
 | `backend/app/models/` | Portable SQLAlchemy 2.0 ORM models (14 tables incl. `uat_support_items`, `ai_reports`; append-only `requirement_stage_events`) |
-| `backend/app/services/` | `stage_diff_service`, `workload_service`, `schedule_service`, `quality_service`, `uat_support_service` |
+| `backend/app/services/` | `stage_diff_service`, `workload_service`, `schedule_service`, `quality_service`, `uat_support_service`, `insights_service` |
 | `backend/app/ai/` | **ACP Client (`acp_client.py`)** -> isolated `data/acp_sandbox/` OpenCode (`opencode acp`), `report_service` for daily, weekly and monthly reports |
-| `backend/app/api/` | `/api/v1/` routes: `health`, `sync`, `workbench`, `requirements`, `versions`, `defects`, `uat_support`, `ai`, `insights` |
+| `backend/app/api/` | `/api/v1/` routes: `health`, `sync`, `workbench`, `requirements`, `versions`, `defects`, `uat_support`, `ai`, `insights`, `deployments` |
 | `backend/app/collector/` | Playwright MCP collector (`mcp>=2.0.0`, `@playwright/mcp@0.0.87` offline-kit `node` entry, mock collector, identity, CLI) |
 | `backend/alembic/` | Single initial migration `20261218_0001` (`render_as_batch=True`, SQLite FK-safe DDL + `PRAGMA foreign_key_check`) |
 | `frontend/src/` | React 19 + TS + Vite + Tailwind + TanStack Query (View A workbench + UAT support + AI ACP center + View B) |

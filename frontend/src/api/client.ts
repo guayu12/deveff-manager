@@ -3,8 +3,13 @@ import type {
   AiReportGenerateRequest,
   AiReportResponse,
   DefectCreateRequest,
+  DeploymentCreate,
+  DeploymentResponse,
   DefectResponse,
   DefectStatus,
+  InsightsMarkdownResponse,
+  InsightsOverviewResponse,
+  InsightsQueryParams,
   LocalRequirementCreate,
   LocalRequirementChoice,
   MergeBatchResolve,
@@ -116,7 +121,19 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(detail, res.status);
   }
+  if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+function insightsQuery(params: InsightsQueryParams): string {
+  const query = new URLSearchParams({ period: params.period });
+  if (params.period === 'custom') {
+    if (params.start_date) query.set('start_date', params.start_date);
+    if (params.end_date) query.set('end_date', params.end_date);
+  }
+  if (params.version_id) query.set('version_id', String(params.version_id));
+  if (params.include_closed_backlog) query.set('include_closed_backlog', 'true');
+  return query.toString();
 }
 
 export const api = {
@@ -245,4 +262,14 @@ export const api = {
     }),
 
   listAiReports: () => requestJson<AiReportResponse[]>('/ai/reports?limit=20'),
+
+  getInsightsOverview: (params: InsightsQueryParams) =>
+    requestJson<InsightsOverviewResponse>(`/insights/overview?${insightsQuery(params)}`),
+  getInsightsMarkdown: (params: InsightsQueryParams) =>
+    requestJson<InsightsMarkdownResponse>(`/insights/overview/markdown?${insightsQuery(params)}`),
+  listDeployments: () => requestJson<DeploymentResponse[]>('/deployments?limit=20'),
+  createDeployment: (payload: DeploymentCreate) =>
+    requestJson<DeploymentResponse>('/deployments', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteDeployment: (id: number) =>
+    requestJson<void>(`/deployments/${id}`, { method: 'DELETE' }),
 };

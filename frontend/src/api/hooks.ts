@@ -4,6 +4,8 @@ import type {
   AiReportGenerateRequest,
   DefectCreateRequest,
   DefectStatus,
+  DeploymentCreate,
+  InsightsQueryParams,
   RequirementPatchRequest,
   ReworkTagCreate,
   MergeResolve,
@@ -310,4 +312,38 @@ export function useRecordReworkTag() {
     onSuccess: refresh,
     onError: (error) => error instanceof ApiError && error.status === 409 ? refresh() : undefined,
   });
+}
+
+export function useInsightsOverview(params: InsightsQueryParams, enabled: boolean) {
+  return useQuery({
+    queryKey: ['insights', 'overview', params],
+    queryFn: () => api.getInsightsOverview(params),
+    enabled,
+  });
+}
+
+export function useDeployments() {
+  return useQuery({ queryKey: ['deployments'], queryFn: api.listDeployments });
+}
+
+function useRefreshDeployments() {
+  const qc = useQueryClient();
+  return () => Promise.all([
+    qc.invalidateQueries({ queryKey: ['insights'] }),
+    qc.invalidateQueries({ queryKey: ['deployments'] }),
+    qc.invalidateQueries({ queryKey: ['workbench'] }),
+  ]);
+}
+
+export function useCreateDeployment() {
+  const refresh = useRefreshDeployments();
+  return useMutation({
+    mutationFn: (payload: DeploymentCreate) => api.createDeployment(payload),
+    onSuccess: refresh,
+  });
+}
+
+export function useDeleteDeployment() {
+  const refresh = useRefreshDeployments();
+  return useMutation({ mutationFn: (id: number) => api.deleteDeployment(id), onSuccess: refresh });
 }

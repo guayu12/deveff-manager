@@ -14,6 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.api import (
     ai,
     defects,
+    deployments,
     health,
     insights,
     merge_queue,
@@ -86,6 +87,7 @@ def create_app(db_engine: Engine | None = None) -> FastAPI:
     app.include_router(uat_support.router, prefix=api_prefix, dependencies=csrf_deps)
     app.include_router(ai.router, prefix=api_prefix, dependencies=csrf_deps)
     app.include_router(insights.router, prefix=api_prefix)
+    app.include_router(deployments.router, prefix=api_prefix, dependencies=csrf_deps)
 
     # Optional single-process mode: serve prebuilt frontend/dist when enabled and present
     dist = settings.frontend_dist_dir

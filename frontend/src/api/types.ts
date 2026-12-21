@@ -736,3 +736,245 @@ export type VersionCreate = Pick<VersionBrief, 'name' | 'code'> & { version_kind
 export type VersionPatch = Partial<Pick<VersionBrief, 'status' | 'version_kind' | 'planned_freeze_date' | 'planned_release_date'>> & {
   expected_updated_at?: string;
 };
+
+export type InsightsPeriod = '7d' | '30d' | '90d' | 'custom';
+export type StageCategory = 'active' | 'waiting' | 'terminal';
+export type DifficultyBucket = 'XS' | 'S' | 'M' | 'L' | 'XL' | 'unassessed';
+export type BadCaseReason = 'multi_reopen' | 'multi_rework_tags' | 'prod_escape' | 'hotfix';
+export type DeploymentEnvironment = 'prod' | 'staging';
+
+export interface InsightsQueryParams {
+  period: InsightsPeriod;
+  start_date?: string;
+  end_date?: string;
+  version_id?: number | null;
+  include_closed_backlog?: boolean;
+}
+
+export interface InsightsFilters {
+  period: InsightsPeriod;
+  start_date: string;
+  end_date: string;
+  timezone: string;
+  utc_start: string;
+  utc_end_excl: string;
+  version_id: number | null;
+  version_code: string | null;
+  include_closed_backlog: boolean;
+  excluded_event_types: string[];
+  generated_at: string;
+}
+
+export interface DurationStats { mean: number; p50: number; p85: number; total: number }
+
+export interface StageDwellRow {
+  stage: StageName;
+  label: string;
+  category: StageCategory;
+  sample_count: number;
+  workdays: DurationStats | null;
+  hours: DurationStats | null;
+  share_of_total: number | null;
+  is_bottleneck: boolean;
+}
+
+export interface FlowEfficiency {
+  active_workdays: number;
+  waiting_workdays: number;
+  efficiency: number | null;
+  bottleneck_stage: StageName | null;
+}
+
+export interface DifficultyRow { tier: DifficultyBucket; entered_count: number; completed_count: number }
+
+export interface Throughput {
+  entered_count: number;
+  completed_count: number;
+  difficulty: DifficultyRow[];
+}
+
+export interface PredictabilityStat {
+  population_count: number;
+  sample_count: number;
+  missing_date_count: number;
+  on_time_count: number;
+  late_count: number;
+  on_time_rate: number | null;
+}
+
+export interface Predictability {
+  test_vs_baseline: PredictabilityStat;
+  test_vs_current_plan: PredictabilityStat;
+  release_vs_version_plan: PredictabilityStat;
+  plan_changed_count: number;
+}
+
+export interface InsightsFlow {
+  stages: StageDwellRow[];
+  efficiency: FlowEfficiency;
+  throughput: Throughput;
+  predictability: Predictability;
+}
+
+export type ReworkTagCounts = Record<ReworkTagCode, number>;
+
+export interface ReworkTagBucket {
+  bucket_start: string;
+  bucket_end: string;
+  counts: ReworkTagCounts;
+  total: number;
+}
+
+export interface ReworkTagVersionRow {
+  version_id: number | null;
+  version_code: string | null;
+  counts: ReworkTagCounts;
+  total: number;
+}
+
+export interface ReworkTagSummary {
+  total: number;
+  counts: ReworkTagCounts;
+  bucket_granularity: 'day' | 'week';
+  trend: ReworkTagBucket[];
+  by_version: ReworkTagVersionRow[];
+}
+
+export interface ReopenTransitionRow { from_stage: string; to_stage: string; count: number }
+export interface ReopenSummary { total: number; transitions: ReopenTransitionRow[] }
+
+export interface DefectStageRow {
+  stage_found: DefectStageFound;
+  label: string;
+  created_count: number;
+  closed_count: number;
+  open_count: number;
+  created_by_severity: Record<DefectSeverity, number>;
+}
+
+export interface DefectSeverityRow {
+  severity: DefectSeverity;
+  created_count: number;
+  closed_count: number;
+  open_count: number;
+}
+
+export interface AgedDefectItem {
+  defect_id: number;
+  requirement_external_id: string;
+  title: string;
+  severity: DefectSeverity;
+  stage_found: DefectStageFound;
+  age_workdays: number;
+}
+
+export interface DefectFunnel {
+  created_total: number;
+  closed_total: number;
+  open_total: number;
+  escaped_count: number;
+  escape_rate: number | null;
+  hotfix_count: number;
+  aging_threshold_workdays: number;
+  aged_high_priority_open_count: number;
+  aged_high_priority_defects: AgedDefectItem[];
+  stages: DefectStageRow[];
+  severities: DefectSeverityRow[];
+}
+
+export interface BadCaseDefectSummary {
+  total: number;
+  open_count: number;
+  prod_escaped_count: number;
+  hotfix_count: number;
+  by_severity: Record<DefectSeverity, number>;
+  highlights: string[];
+}
+
+export interface BadCaseItem {
+  requirement_id: number;
+  external_id: string;
+  title: string;
+  version_code: string | null;
+  current_stage: StageName;
+  reasons: BadCaseReason[];
+  reopen_count: number;
+  rework_tag_counts: ReworkTagCounts;
+  defects: BadCaseDefectSummary;
+}
+
+export interface InsightsQuality {
+  rework_tags: ReworkTagSummary;
+  reopens: ReopenSummary;
+  defects: DefectFunnel;
+  bad_cases: BadCaseItem[];
+  bad_case_total: number;
+}
+
+export interface DoraVersionRow {
+  version_id: number;
+  version_code: string;
+  deployments_total: number;
+  unplanned_rework: number;
+  rework_rate: number | null;
+}
+
+export interface InsightsDelivery {
+  deployments_total: number;
+  unplanned_rework: number;
+  rework_rate: number | null;
+  by_version: DoraVersionRow[];
+}
+
+export interface UatSupportMetrics {
+  created_count: number;
+  resolved_count: number;
+  resolved_hours: number;
+  open_count: number;
+  open_estimated_hours: number;
+}
+
+export interface UatSupportCategoryRow extends UatSupportMetrics { category: string; label: string }
+
+export interface UatSupportVersionRow extends UatSupportMetrics {
+  version_id: number | null;
+  version_code: string | null;
+  category: string;
+}
+
+export interface UatSupportInsights extends UatSupportMetrics {
+  by_category: UatSupportCategoryRow[];
+  rows: UatSupportVersionRow[];
+}
+
+export interface CreditTypeRow { credit_type: string; count: number; weight_total: number }
+export interface CreditInsights { count: number; weight_total: number; by_type: CreditTypeRow[] }
+export interface InsightsCollaboration { uat_support: UatSupportInsights; credits: CreditInsights }
+
+export interface InsightsOverviewResponse {
+  filters: InsightsFilters;
+  flow: InsightsFlow;
+  quality: InsightsQuality;
+  delivery: InsightsDelivery;
+  collaboration: InsightsCollaboration;
+}
+
+export interface InsightsMarkdownResponse { filename: string; markdown: string }
+
+export interface DeploymentCreate {
+  version_id: number;
+  environment?: DeploymentEnvironment;
+  is_unplanned_rework?: boolean;
+  deployed_at?: string | null;
+  note?: string | null;
+}
+
+export interface DeploymentResponse {
+  id: number;
+  version_id: number;
+  version_code: string;
+  environment: DeploymentEnvironment;
+  is_unplanned_rework: boolean;
+  deployed_at: string;
+  note: string | null;
+}

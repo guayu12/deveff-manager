@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { BarChart3, Bot, KanbanSquare, ShieldCheck } from 'lucide-react';
 import { AiAssistantPage } from './pages/AiAssistantPage';
-import { InsightsPlaceholderPage } from './pages/InsightsPlaceholderPage';
+import { InsightsPage } from './pages/InsightsPage';
 import { WorkbenchPage } from './pages/WorkbenchPage';
 
 type ActiveView = 'workbench' | 'ai' | 'insights';
@@ -87,7 +87,7 @@ export function App() {
         ) : view === 'ai' ? (
           <AiAssistantPage />
         ) : (
-          <InsightsPlaceholderPage />
+          <InsightsPage />
         )}
       </main>
     </div>
