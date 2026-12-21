@@ -20,6 +20,7 @@ from app.core.constants import (
     DefectStatus,
     DifficultyTier,
     ReportStatus,
+    ReworkTagCode,
     StageName,
     SyncStatus,
     TriggerableSyncMode,
@@ -186,7 +187,25 @@ class UatSupportListResponse(BaseModel):
     total_estimated_hours: float
 
 
-class WorkloadRequirementItem(BaseModel):
+class ReworkTagRecord(BaseModel):
+    id: str
+    tag: ReworkTagCode
+    recorded_at: UtcDateTime
+    note: str
+
+
+class ReworkTagCreate(BaseModel):
+    tag: ReworkTagCode
+    note: str = Field(default="", max_length=280)
+    expected_row_version: int | None = Field(default=None, ge=1)
+
+
+class RequirementReworkTags(BaseModel):
+    rework_tag_records: list[ReworkTagRecord] = Field(default_factory=list)
+    rework_tag_counts: dict[ReworkTagCode, int] = Field(default_factory=dict)
+
+
+class WorkloadRequirementItem(RequirementReworkTags):
     id: int
     external_id: str
     title: str
@@ -202,8 +221,6 @@ class WorkloadRequirementItem(BaseModel):
     blocker_reason: str | None = None
     blocker_next_action: str | None = None
     blocker_next_check_date: date | None = None
-    needs_regression: bool = False
-    regression_done: bool = False
     difficulty: DifficultyTier | None = None
     difficulty_weight: float | None = None
     xl_split_warning: bool
@@ -224,9 +241,9 @@ class DeveloperWorkloadCard(BaseModel):
     """View A personal workload card — strictly load-focused (NO personal quality/reopen totals)."""
 
     developer: DeveloperBrief
-    # Hands-on execution WIP (development / self_test / code_review_fix only)
+    # Hands-on execution WIP (development only)
     active_wip_count: int
-    # Total unreleased non-prd_release owned items (for context)
+    # Total unreleased owned items that have not reached completion
     total_owned_count: int = 0
     spanning_unreleased_versions: int
     spanning_version_codes: list[str]
@@ -281,6 +298,7 @@ class ScheduleBarItem(BaseModel):
     start_date: date
     test_date: date | None = None
     end_date: date
+    release_date: date | None = None
     is_date_inherited: bool = False
     has_overlap_conflict: bool
 
@@ -293,12 +311,13 @@ class UnscheduledRequirementItem(BaseModel):
     version_code: str | None = None
     current_stage: StageName
     difficulty: DifficultyTier | None = None
-    reason: str = "缺少计划开始/上线日期"
+    reason: str = "缺少计划开始/提测日期"
 
 
 class DeveloperScheduleRow(BaseModel):
     developer: DeveloperBrief
     spanning_version_count: int
+    released_to_uat_count: int = 0
     has_parallel_version_conflict: bool
     conflict_pairs: list[str]
     bars: list[ScheduleBarItem]
@@ -368,13 +387,14 @@ class StageEventResponse(BaseModel):
 class MirrorSummary(BaseModel):
     raw_stage: str
     mapped_stage: StageName | None
+    plan_date_warning: str | None = None
     owner_name: str | None
     version_code: str | None
     last_synced_at: UtcDateTime
     has_pending_conflict: bool
 
 
-class RequirementDetailResponse(BaseModel):
+class RequirementDetailResponse(RequirementReworkTags):
     source_kind: Literal["linked_shenbing", "local_only"] = "linked_shenbing"
     local_code: str | None = None
     shenbing_mirror_id: int | None = None
@@ -403,7 +423,6 @@ class RequirementDetailResponse(BaseModel):
     planned_release_date: date | None = None
     initial_planned_start_date: date | None = None
     initial_planned_test_date: date | None = None
-    initial_planned_release_date: date | None = None
     actual_release_date: date | None = None
     local_schedule_override: bool = False
     difficulty: DifficultyTier | None = None
@@ -414,8 +433,6 @@ class RequirementDetailResponse(BaseModel):
     blocker_reason: str | None = None
     blocker_next_action: str | None = None
     blocker_next_check_date: date | None = None
-    needs_regression: bool = False
-    regression_done: bool = False
     reopen_count: int
     repeat_reopen_review: bool = False
     row_version: int = 1
@@ -425,6 +442,8 @@ class RequirementDetailResponse(BaseModel):
 
 
 class RequirementPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     migrate_open_children: bool = True
     version_id: int | None = None
     difficulty: DifficultyTier | None = None
@@ -433,15 +452,12 @@ class RequirementPatchRequest(BaseModel):
     cross_tester_id: int | None = None
     planned_start_date: date | None = None
     planned_test_date: date | None = None
-    planned_release_date: date | None = None
     actual_release_date: date | None = None
     current_stage: StageName | None = None
     is_blocked: bool | None = None
     blocker_reason: str | None = Field(default=None, max_length=2000)
     blocker_next_action: str | None = Field(default=None, max_length=255)
     blocker_next_check_date: date | None = None
-    needs_regression: bool | None = None
-    regression_done: bool | None = None
     expected_row_version: int | None = None
     expected_stage: StageName | None = None
     actor_id: int | None = None
@@ -450,7 +466,7 @@ class RequirementPatchRequest(BaseModel):
     @model_validator(mode="after")
     def validate_date_ordering(self) -> RequirementPatchRequest:
         validate_plan_dates(
-            self.planned_start_date, self.planned_test_date, self.planned_release_date,
+            self.planned_start_date, self.planned_test_date,
         )
         return self
 
@@ -468,10 +484,17 @@ class SyncTriggerRequest(BaseModel):
     include_completed: bool | None = None
 
 
+class SelectorInfo(BaseModel):
+    file: str | None = None
+    strategy: str | None = None
+    project_id: str | None = None
+    include_completed: bool | None = None
+
+
 class SyncRunResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    selector: dict[str, str | None] | None = None
+    selector: SelectorInfo | None = None
 
     id: int
     mode: str
@@ -488,7 +511,7 @@ class SyncRunResponse(BaseModel):
 
 
 class SyncStatusResponse(BaseModel):
-    selector: dict[str, str | None] | None = None
+    selector: SelectorInfo | None = None
     latest_run: SyncRunResponse | None = None
     recent_runs: list[SyncRunResponse]
     auth_required: bool
@@ -542,20 +565,21 @@ class AiReportResponse(BaseModel):
 
 
 class LocalRequirementCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
     summary: str = ""
-    current_stage: StageName = "clarification"
+    current_stage: StageName = "new"
     owner_id: int | None = None
     version_id: int | None = None
     difficulty: DifficultyTier | None = None
     planned_start_date: date | None = None
     planned_test_date: date | None = None
-    planned_release_date: date | None = None
 
     @model_validator(mode="after")
     def validate_dates(self) -> Self:
         validate_plan_dates(
-            self.planned_start_date, self.planned_test_date, self.planned_release_date,
+            self.planned_start_date, self.planned_test_date,
         )
         return self
 
@@ -570,6 +594,7 @@ class VersionCreate(BaseModel):
 
 
 class VersionPatch(BaseModel):
+    planned_freeze_date: date | None = None
     status: VersionStatus | None = None
     version_kind: VersionKind | None = None
     planned_release_date: date | None = None
@@ -585,7 +610,7 @@ class VersionPatch(BaseModel):
 
 MirrorField = Literal[
     "current_stage", "version_code", "owner",
-    "planned_start_date", "planned_test_date", "planned_release_date",
+    "planned_start_date", "planned_test_date",
 ]
 MergeAction = Literal[
     "import_as_new", "link_existing", "apply_mirror", "keep_local", "ignore",
@@ -629,8 +654,22 @@ class MergeResolve(MergeDecisionVersion):
 
 class MergeBatchResolve(BaseModel):
     action: Literal["import_as_new", "keep_local"]
-    candidate_ids: list[int] = Field(min_length=1, max_length=500)
+    candidate_ids: list[Annotated[int, Field(ge=1, le=2**63 - 1)]] = Field(
+        min_length=1, max_length=500,
+    )
     expected_decisions: dict[int, MergeDecisionVersion]
+
+
+class SkippedPlanDates(BaseModel):
+    candidate_id: int
+    external_id: str
+    title: str
+    warning: str
+
+
+class MergeBatchResponse(BaseModel):
+    resolved_count: int
+    plan_dates_skipped_items: list[SkippedPlanDates] = Field(default_factory=list)
 
 
 class MirrorItemResponse(BaseModel):
@@ -664,7 +703,7 @@ class MirrorItemResponse(BaseModel):
     due_date: date | None
     planned_start_date: date | None
     planned_test_date: date | None
-    planned_release_date: date | None
+    plan_date_warning: str | None = None
     is_completed_or_archived: bool
     source_url: str | None
     sync_state: str
@@ -691,7 +730,7 @@ class MergeLocalSummary(BaseModel):
     version_id: int | None
     planned_start_date: date | None
     planned_test_date: date | None
-    planned_release_date: date | None
+    planned_release_date: date | None = Field(validation_alias="version_planned_release_date")
     local_schedule_override: bool
     is_archived: bool
 
@@ -712,6 +751,7 @@ class MergeCandidateResponse(BaseModel):
     expected_local_row_version: int | None
     resolved_at: UtcDateTime | None
     resolved_note: str
+    plan_date_skipped_warning: str | None = None
 
 
 class LocalRequirementChoice(BaseModel):

@@ -8,9 +8,9 @@ from sqlalchemy.orm import Session
 from app.core.constants import (
     DEV_DIFFICULTY_STALL_WORKDAYS,
     OPEN_DEFECT_STATUSES,
-    SELF_TEST_FAILURE_RECENCY_HOURS,
-    SELF_TEST_FAILURE_REOPEN_THRESHOLD,
-    SELF_TEST_FAILURE_WINDOW_HOURS,
+    REPEAT_REOPEN_RECENCY_HOURS,
+    REPEAT_REOPEN_THRESHOLD,
+    REPEAT_REOPEN_WINDOW_HOURS,
     STAGE_ORDER,
     STAGE_STALL_WORKDAYS,
 )
@@ -55,7 +55,7 @@ def compute_stage_dwell_workdays(req: Requirement, now: datetime | None = None) 
 
 def get_stage_stall_threshold_workdays(req: Requirement) -> float | None:
     """Return stage-specific stall threshold in business workdays (Mon-Fri)."""
-    if req.current_stage == "prd_release":
+    if req.current_stage == "completed":
         return None
     if req.current_stage == "development":
         return DEV_DIFFICULTY_STALL_WORKDAYS.get(req.difficulty, 3.0)
@@ -74,7 +74,7 @@ def evaluate_stall_status(
     raw_workdays = compute_workdays_elapsed(entered, ref_now)
     display_workdays = round(raw_workdays, 1)
 
-    if req.current_stage == "prd_release":
+    if req.current_stage == "completed":
         return False, None, display_workdays
     if req.version is not None and (
         req.version.status == "released" or req.version.version_kind == "closed_backlog"
@@ -121,18 +121,16 @@ def is_requirement_stalled(req: Requirement, now: datetime | None = None) -> boo
 
 
 def has_ever_repeat_reopen(events: Sequence[RequirementStageEvent]) -> bool:
-    """Return True if >= 2 cross_test -> development reopens ever happened within 24h."""
+    """Return True if a burst of at least two reopens ever occurred within 24h."""
     reopen_times = sorted(
         ensure_utc(ev.occurred_at)
         for ev in events
         if ev.event_type == "reopen"
-        and ev.from_stage == "cross_test"
-        and ev.to_stage == "development"
     )
-    if len(reopen_times) < SELF_TEST_FAILURE_REOPEN_THRESHOLD:
+    if len(reopen_times) < REPEAT_REOPEN_THRESHOLD:
         return False
-    window = timedelta(hours=SELF_TEST_FAILURE_WINDOW_HOURS)
-    threshold = SELF_TEST_FAILURE_REOPEN_THRESHOLD
+    window = timedelta(hours=REPEAT_REOPEN_WINDOW_HOURS)
+    threshold = REPEAT_REOPEN_THRESHOLD
     for idx in range(len(reopen_times) - threshold + 1):
         if reopen_times[idx + threshold - 1] - reopen_times[idx] <= window:
             return True
@@ -146,35 +144,21 @@ def has_recent_repeat_reopen(
 ) -> bool:
     """Return True if a >=2-in-24h repeat reopen burst occurred recently (decays after 72h)."""
     ref_now = ensure_utc(as_of or utcnow())
-    recency_cutoff = ref_now - timedelta(hours=SELF_TEST_FAILURE_RECENCY_HOURS)
+    recency_cutoff = ref_now - timedelta(hours=REPEAT_REOPEN_RECENCY_HOURS)
 
-    reopen_times = sorted(
-        ensure_utc(ev.occurred_at)
-        for ev in events
-        if ev.event_type == "reopen"
-        and ev.from_stage == "cross_test"
-        and ev.to_stage == "development"
+    eligible = [
+        event for event in events
+        if recency_cutoff - timedelta(hours=REPEAT_REOPEN_WINDOW_HOURS)
+        <= ensure_utc(event.occurred_at) <= ref_now
+    ]
+    reopen_times = sorted(ensure_utc(event.occurred_at) for event in eligible
+                          if event.event_type == "reopen")
+    threshold = REPEAT_REOPEN_THRESHOLD
+    window = timedelta(hours=REPEAT_REOPEN_WINDOW_HOURS)
+    return any(
+        latest >= recency_cutoff and latest - earliest <= window
+        for earliest, latest in zip(reopen_times, reopen_times[threshold - 1:], strict=False)
     )
-    if len(reopen_times) < SELF_TEST_FAILURE_REOPEN_THRESHOLD:
-        return False
-
-    window = timedelta(hours=SELF_TEST_FAILURE_WINDOW_HOURS)
-    threshold = SELF_TEST_FAILURE_REOPEN_THRESHOLD
-    for idx in range(len(reopen_times) - threshold + 1):
-        latest_in_burst = reopen_times[idx + threshold - 1]
-        earliest_in_burst = reopen_times[idx]
-        if latest_in_burst - earliest_in_burst <= window and latest_in_burst >= recency_cutoff:
-            return True
-    return False
-
-
-# Backward-compatible alias using active recency semantics
-def has_self_test_failure(
-    events: Sequence[RequirementStageEvent],
-    *,
-    as_of: datetime | None = None,
-) -> bool:
-    return has_recent_repeat_reopen(events, as_of=as_of)
 
 
 def compute_stage_durations_hours(
@@ -182,7 +166,7 @@ def compute_stage_durations_hours(
     events: Sequence[RequirementStageEvent],
     now: datetime | None = None,
 ) -> dict[str, float]:
-    """Accumulate hours spent in each of the 8 stages from append-only stage events."""
+    """Accumulate hours spent in each stage from append-only stage events."""
     ref_now = ensure_utc(now or utcnow())
     totals: dict[str, float] = {stage: 0.0 for stage in STAGE_ORDER}
 
@@ -194,7 +178,7 @@ def compute_stage_durations_hours(
         ts = ensure_utc(ev.occurred_at)
         if ev.event_type == "baseline_import" and ev.from_stage == ev.to_stage:
             continue
-        if ev.event_type in ("enter", "reopen", "regression", "correction", "baseline_import"):
+        if ev.event_type in ("enter", "reopen", "correction", "baseline_import"):
             if active_stage is not None and active_since is not None and active_stage in totals:
                 totals[active_stage] += max(0.0, (ts - active_since).total_seconds() / 3600.0)
             active_stage = ev.to_stage
@@ -206,7 +190,7 @@ def compute_stage_durations_hours(
             active_stage = None
             active_since = None
 
-    is_released = req.current_stage == "prd_release" or (
+    is_released = req.current_stage == "completed" or (
         req.version is not None and req.version.status == "released"
     )
     if not is_released:
@@ -278,8 +262,8 @@ def create_defect_for_requirement(
     db.add(defect)
     db.flush()
 
-    # Traceable non-coding collaboration record when cross-testing uncovers a defect
-    if payload.stage_found == "cross_test" and payload.reporter_id is not None:
+    if payload.stage_found in ("cross_test", "code_review") and payload.reporter_id is not None:
+        stage_label = "交叉测试" if payload.stage_found == "cross_test" else "代码评审"
         credit = CollaborationCredit(
             user_id=payload.reporter_id,
             requirement_id=req.id,
@@ -288,7 +272,9 @@ def create_defect_for_requirement(
             source_ref_id=defect.id,
             weight=DEFECT_CREDIT_WEIGHTS.get(payload.severity, 1.0),
             is_valid=True,
-            description=f"[{req.external_id}] 交叉测试检出 {payload.severity} 缺陷：{defect.title}",
+            description=(
+                f"[{req.external_id}] {stage_label}检出 {payload.severity} 缺陷：{defect.title}"
+            ),
             recorded_at=now,
         )
         db.add(credit)

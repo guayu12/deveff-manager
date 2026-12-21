@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { api } from './api/client';
+import type { RequirementDetailResponse, ReworkTagRecord } from './api/types';
 
 function renderWithQueryClient() {
   const qc = new QueryClient({
@@ -19,7 +20,9 @@ function renderWithQueryClient() {
 function buildMockFetch(overrides?: {
   onPatchReq?: (url: string, body: Record<string, unknown>) => void;
   workload500?: boolean;
+  collaborationOnlyOnStage?: boolean;
   concurrentEdit?: () => boolean;
+  getTags?: () => { records: ReworkTagRecord[]; rowVersion: number };
 }) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input.toString();
@@ -94,14 +97,12 @@ function buildMockFetch(overrides?: {
               total_requirements: 8,
               uat_passed_count: 2,
               stage_counts: {
-                clarification: 0,
-                development: 1,
-                self_test: 1,
-                cross_test: 2,
-                code_review: 1,
-                code_review_fix: 1,
+                new: 0,
+                tech_review: 0,
+                development: 6,
                 uat_test: 1,
-                prd_release: 1,
+                uat_acceptance: 0,
+                completed: 1,
               },
               completion_pct: 72.5,
               participating_developers: 5,
@@ -164,6 +165,17 @@ function buildMockFetch(overrides?: {
           status: 500,
         });
       }
+      if (overrides?.collaborationOnlyOnStage && new URL(url, 'http://localhost')
+        .searchParams.get('stage') === 'development') {
+        return Response.json({
+          developers: [{
+            developer: { id: 29, employee_id: 'DEV-029', name: '纯协同评审人', role: 'developer' },
+            active_wip_count: 0, total_owned_count: 0, spanning_unreleased_versions: 0,
+            spanning_version_codes: [], is_overloaded: false, code_reviewing_count: 2,
+            cross_testing_count: 1, open_uat_support_count: 0, active_requirements: [],
+          }],
+        });
+      }
       return new Response(
         JSON.stringify({
           developers: [
@@ -183,14 +195,12 @@ function buildMockFetch(overrides?: {
               overload_reason: '动手 WIP=3 > 2（超出并发开发上限）；同时跨 3 个未发布版本',
               context_switch_warning: true,
               stage_distribution: {
-                clarification: 0,
-                development: 2,
-                self_test: 1,
-                cross_test: 1,
-                code_review: 0,
-                code_review_fix: 0,
+                new: 0,
+                tech_review: 0,
+                development: 4,
                 uat_test: 0,
-                prd_release: 0,
+                uat_acceptance: 0,
+                completed: 0,
               },
               stalled_count: 1,
               blocked_count: 0,
@@ -221,7 +231,7 @@ function buildMockFetch(overrides?: {
                   title: '银联通道日终对账异步补单机制',
                   version_id: 1,
                   version_code: 'v2.14.0',
-                  current_stage: 'cross_test',
+                  current_stage: 'development',
                   stage_entered_at: '2026-12-13T00:00:00Z',
                   stage_dwell_hours: 62.0,
                   stage_dwell_workdays: 2.5,
@@ -311,6 +321,7 @@ function buildMockFetch(overrides?: {
                 shenbing_account: 'demo-dev-04',
               },
               spanning_version_count: 2,
+              released_to_uat_count: 2,
               has_parallel_version_conflict: true,
               conflict_pairs: ['v2.14.0 × v2.15.0'],
               bars: [
@@ -321,7 +332,7 @@ function buildMockFetch(overrides?: {
                   version_id: 1,
                   version_code: 'v2.14.0',
                   color_key: 'sky',
-                  current_stage: 'cross_test',
+                  current_stage: 'development',
                   difficulty: 'XL',
                   xl_split_warning: true,
                   is_stalled: true,
@@ -330,7 +341,8 @@ function buildMockFetch(overrides?: {
                   repeat_reopen_review: true,
                   start_date: '2026-12-14',
                   test_date: '2026-12-17',
-                  end_date: '2026-12-20',
+                  end_date: '2026-12-17',
+                  release_date: '2026-12-20',
                   is_date_inherited: false,
                   has_overlap_conflict: true,
                 },
@@ -344,7 +356,7 @@ function buildMockFetch(overrides?: {
                   version_code: 'v2.14.0',
                   current_stage: 'development',
                   difficulty: null,
-                  reason: '缺少计划开始/上线日期',
+                  reason: '缺少计划开始/提测日期',
                 },
               ],
             },
@@ -355,6 +367,7 @@ function buildMockFetch(overrides?: {
     }
 
     if (url.includes('/api/v1/requirements/101/timeline')) {
+      const tags = overrides?.getTags?.();
       return new Response(
         JSON.stringify({
           requirement: {
@@ -364,7 +377,7 @@ function buildMockFetch(overrides?: {
             summary: '补齐银联通道 T+1 异步对账差异单自动补偿',
             version_id: 1,
             version_code: 'v2.14.0',
-            current_stage: overrides?.concurrentEdit?.() ? 'code_review' : 'cross_test',
+            current_stage: overrides?.concurrentEdit?.() ? 'uat_test' : 'development',
             stage_entered_at: '2026-12-13T00:00:00Z',
             stage_dwell_hours: 62.0,
             stage_dwell_workdays: 2.5,
@@ -381,7 +394,7 @@ function buildMockFetch(overrides?: {
             planned_release_date: '2026-12-20',
             initial_planned_start_date: '2026-12-14',
             initial_planned_test_date: '2026-12-17',
-            initial_planned_release_date: '2026-12-20',
+
             actual_release_date: null,
             local_schedule_override: false,
             difficulty: 'XL',
@@ -392,30 +405,29 @@ function buildMockFetch(overrides?: {
             blocker_reason: null,
             blocker_next_action: null,
             blocker_next_check_date: null,
-            needs_regression: false,
-            regression_done: false,
             reopen_count: 2,
             repeat_reopen_review: true,
-            row_version: overrides?.concurrentEdit?.() ? 4 : 3,
+            row_version: tags?.rowVersion ?? (overrides?.concurrentEdit?.() ? 4 : 3),
+            rework_tag_records: tags?.records ?? [],
+            rework_tag_counts: { cross_test: 0, code_review: tags?.records.length ?? 0,
+              uat_test: 0, uat_acceptance: 0 },
             source_url: 'https://tracker.example.test/requirements/SB-1001',
             last_synced_at: '2026-12-16T08:00:00Z',
             open_defect_count: 1,
           },
           stage_durations_hours: {
-            clarification: 12,
-            development: 36,
-            self_test: 10,
-            cross_test: 62,
-            code_review: 6,
-            code_review_fix: 8,
+            new: 12,
+            tech_review: 0,
+            development: 122,
             uat_test: 4,
-            prd_release: 0,
+            uat_acceptance: 0,
+            completed: 0,
           },
           events: [
             {
               id: 1,
               requirement_id: 101,
-              from_stage: 'cross_test',
+              from_stage: 'uat_test',
               to_stage: 'development',
               raw_stage: '开发中',
               event_type: 'reopen',
@@ -462,7 +474,7 @@ function buildMockFetch(overrides?: {
             planned_release_date: null,
             initial_planned_start_date: null,
             initial_planned_test_date: null,
-            initial_planned_release_date: null,
+
             actual_release_date: null,
             local_schedule_override: false,
             difficulty: null,
@@ -473,8 +485,6 @@ function buildMockFetch(overrides?: {
             blocker_reason: null,
             blocker_next_action: null,
             blocker_next_check_date: null,
-            needs_regression: false,
-            regression_done: false,
             reopen_count: 0,
             repeat_reopen_review: false,
             row_version: 1,
@@ -483,14 +493,12 @@ function buildMockFetch(overrides?: {
             open_defect_count: 0,
           },
           stage_durations_hours: {
-            clarification: 2,
+            new: 2,
+            tech_review: 0,
             development: 12,
-            self_test: 0,
-            cross_test: 0,
-            code_review: 0,
-            code_review_fix: 0,
             uat_test: 0,
-            prd_release: 0,
+            uat_acceptance: 0,
+            completed: 0,
           },
           events: [],
           defects: [],
@@ -511,7 +519,7 @@ function buildMockFetch(overrides?: {
           summary: '',
           version_id: 1,
           version_code: 'v2.14.0',
-          current_stage: 'cross_test',
+          current_stage: 'development',
           stage_entered_at: '2026-12-13T00:00:00Z',
           stage_dwell_hours: 62.0,
           stage_dwell_workdays: 2.5,
@@ -528,7 +536,7 @@ function buildMockFetch(overrides?: {
           planned_release_date: '2026-12-20',
           initial_planned_start_date: '2026-12-14',
           initial_planned_test_date: '2026-12-17',
-          initial_planned_release_date: '2026-12-20',
+
           actual_release_date: null,
           local_schedule_override: false,
           difficulty: body.difficulty ?? 'XL',
@@ -539,8 +547,6 @@ function buildMockFetch(overrides?: {
           blocker_reason: null,
           blocker_next_action: null,
           blocker_next_check_date: null,
-          needs_regression: false,
-          regression_done: false,
           reopen_count: 2,
           repeat_reopen_review: true,
           row_version: 4,
@@ -616,6 +622,17 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps a collaboration-only workload card after selecting a stage', async () => {
+    buildMockFetch({ collaborationOnlyOnStage: true });
+    renderWithQueryClient();
+    expect(await screen.findByRole('heading', { name: '示例开发04' })).toBeVisible();
+    fireEvent.change(screen.getByLabelText('按阶段筛选'), { target: { value: 'development' } });
+    expect(await screen.findByRole('heading', { name: '纯协同评审人' })).toBeVisible();
+    expect(screen.getByText('待评审 2')).toBeVisible();
+    expect(screen.getByText('待交测 1')).toBeVisible();
+    expect(screen.getByText('当前筛选条件下无在途主责需求')).toBeVisible();
+  });
+
   it('renders View A calibrated workload, neutral repeat-reopen, unscheduled Gantt, AI reports, and View B guardrail', async () => {
     buildMockFetch();
 
@@ -640,6 +657,8 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     expect(screen.getByText(/冲突 v2\.14\.0 × v2\.15\.0/)).toBeInTheDocument();
     expect(screen.getAllByText(/待排期/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/SB-1002/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('UAT/验收已释放 2 项')).toBeVisible();
+    expect(screen.getByTitle(/提测 2026-12-17 · 版本上线：2026-12-20/)).toBeVisible();
 
     // Switch to UAT Test Support tab
     fireEvent.click(screen.getByRole('tab', { name: /UAT 测试支持工作项/ }));
@@ -692,6 +711,32 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     }]));
   });
 
+  it('records and undoes a requirement rework tag with the current row version', async () => {
+    let rowVersion = 3;
+    const records: ReworkTagRecord[] = [];
+    buildMockFetch({ getTags: () => ({ records, rowVersion }) });
+    const add = vi.spyOn(api, 'addReworkTag').mockImplementation(async (_id, payload) => {
+      records.push({ id: 'entry', tag: payload.tag, note: payload.note ?? '',
+        recorded_at: '2026-12-18T08:00:00Z' });
+      return { id: 101, row_version: ++rowVersion } as RequirementDetailResponse;
+    });
+    const undo = vi.spyOn(api, 'undoReworkTag').mockImplementation(async () => {
+      records.pop();
+      return { id: 101, row_version: ++rowVersion } as RequirementDetailResponse;
+    });
+    renderWithQueryClient();
+    fireEvent.click(await screen.findByRole('button', { name: /SB-1001/ }));
+    const panel = within(await screen.findByRole('region', { name: '返工标签（快捷记录）' }));
+    fireEvent.click(panel.getByRole('button', { name: '代码评审 ×0' }));
+    fireEvent.change(panel.getByLabelText('返工备注（选填）'), { target: { value: '补齐边界检查' } });
+    fireEvent.click(panel.getByRole('button', { name: '+ 记一次返工' }));
+    await panel.findByRole('button', { name: '代码评审 ×1' });
+    expect(add).toHaveBeenCalledWith(101, { tag: 'code_review', note: '补齐边界检查', expected_row_version: 3 });
+    fireEvent.click(panel.getByRole('button', { name: '撤销最新一次代码评审返工' }));
+    await panel.findByRole('button', { name: '代码评审 ×0' });
+    expect(undo).toHaveBeenCalledWith(101, 'entry', 4);
+  });
+
   it('resets RequirementDrawer defect drafts on switch (P1-18) and sends diff-only PATCH with expected_row_version', async () => {
     const patchCalls: Record<string, unknown>[] = [];
     buildMockFetch({ onPatchReq: (_url, body) => patchCalls.push(body) });
@@ -709,6 +754,9 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
 
     // 2. Type unsaved defect draft + check Hotfix checkbox on Req 101
     const defectInput = screen.getByPlaceholderText(/登记关键缺陷/) as HTMLInputElement;
+    const defectStage = screen.getByLabelText('缺陷发现阶段') as HTMLSelectElement;
+    expect(Array.from(defectStage.options, (option) => [option.value, option.label]))
+      .toEqual(expect.arrayContaining([['uat_test', 'UAT测试'], ['uat_acceptance', 'UAT验收']]));
     const hotfixCheckbox = screen.getByLabelText(/标记为生产热修关联缺陷/) as HTMLInputElement;
     fireEvent.change(defectInput, { target: { value: '绝不应串单到 SB-1002 的缺陷草稿' } });
     fireEvent.click(hotfixCheckbox);
@@ -753,14 +801,14 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
       new Response(
         JSON.stringify({
           detail: [
-            { loc: ['body', 'planned_release_date'], msg: '计划上线日期不能早于计划开始日期' },
+            { loc: ['body', 'planned_test_date'], msg: '计划提测日期不能早于计划开始日期' },
           ],
         }),
         { status: 422 },
       ),
     );
     await expect(api.patchRequirement(101, {})).rejects.toThrow(
-      /planned_release_date.*计划上线日期不能早于计划开始日期/,
+      /planned_test_date.*计划提测日期不能早于计划开始日期/,
     );
   });
 });

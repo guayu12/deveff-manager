@@ -2,13 +2,15 @@
 
 面向 10–20 人研发团队的本地优先研发效能与排期工作台。一期如实定位为 **「组长单机维护 + 站会投屏 + 团队透明同步」**。**macOS 本地开发测试，Windows 10 x64 主机端无管理员权限运行（禁用 PowerShell，提供 CMD `deveff.bat` 与 Git Bash `scripts/deveff.sh` 双入口）**，零 Docker 依赖。
 
-- **精确 8 阶段研发流程**：`需求澄清` → `开发` → `开发自测` → `交叉测试` → `代码评审` → `代码评审修改` → `UAT 测试` → `生产上线`，并独立跟踪 **UAT 测试支持工作项**（完成后自动记录协同贡献）。
+- **六阶段研发流程**。新建 → 技术方案评审中 → 研发中 → UAT测试中 → UAT验收中 → 完成。可以为交叉测试、代码评审、UAT测试和UAT验收快捷记录返工。
 - **离线 Playwright MCP 采集（默认复用日常 Chrome）**：通过 `mcp>=2.0.0` 直启 `agent-browser-offline-kit/` 离线 `node` 入口并默认采用 `--extension` 复用当前已登录内网 SSO 的 Chrome Profile（一期正式支持 `playwright` 单一 Provider）。
 - **零直连大模型，通过 ACP 对接本地 OpenCode**：站会日报、周报与月报的生成和润色统一走 **ACP 协议（JSON-RPC 2.0 over stdio）**对接 Windows 本地 `opencode acp`（运行在独立只读沙箱 `data/acp_sandbox/` 中）。
 
 > **核心伦理硬护栏**：严禁生成公开的个人效能排行榜或末位淘汰榜单（包括 OpenCode AI 总结报告）。视图 A 个人卡片仅展示实时负荷与协同支援，不展示个人累计打回/负面质量计数；视图 B 个人四维校准底稿仅可信 `manager` 角色可见。
 
 ---
+
+研发甘特图画到提测日，缺提测时继承版本封板日，进入 UAT 后释放人力。需求的计划上线日由顶部版本卡维护。神兵开始和提测日倒序时，导入保留需求并提示按卡号补正排期。
 
 ## 快速启动
 
@@ -85,7 +87,7 @@ make dev
 - [docs/architecture.md](docs/architecture.md)：本地优先架构、12 张 SQLite WAL 表设计与二期迁往 PostgreSQL 路径
 - [docs/mcp-shenbing-collection.md](docs/mcp-shenbing-collection.md)：离线 Playwright MCP `0.0.87` 契约、日常 Chrome 复用、脱敏规则与状态 Diff
 - [docs/acp-opencode-and-windows.md](docs/acp-opencode-and-windows.md)：ACP 只读沙箱对接本地 OpenCode、周期增量日报、周报、月报与 Windows 无管理员运行手册
-- [docs/metrics-and-gsm.md](docs/metrics-and-gsm.md)：8 阶段转移规则、分阶段工作日停滞、动手 WIP 与协同负荷、UAT 支持与反异化边界
+- [docs/metrics-and-gsm.md](docs/metrics-and-gsm.md) 介绍六阶段流转、工作日停滞、研发容量和 UAT 支持。
 - [docs/difficulty-and-evaluation.md](docs/difficulty-and-evaluation.md)：五档难度评估（默认未评估）、四维个人校准底稿与反异化伦理护栏
 - [docs/roadmap.md](docs/roadmap.md)：Phase 1 → Phase 1.5 → Phase 2 → Phase 3 演进路线图
 

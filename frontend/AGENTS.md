@@ -8,13 +8,14 @@ Applies to all React, TypeScript, Vite, Tailwind CSS, and Vitest code under `fro
 - Verification: `npx tsc --noEmit`, `npm run lint`, `npm run test`, `npm run build`.
 
 ## UI Architecture & Ethics (Wave 1 Calibrated)
-- **8-Stage Workflow (exact order)**: `clarification` -> `development` -> `self_test` -> `cross_test` -> `code_review` -> `code_review_fix` -> `uat_test` -> `prd_release`.
+- **6-Stage Workflow (exact order)**: `new` -> `tech_review` -> `development` -> `uat_test` -> `uat_acceptance` -> `completed`. Show UAT testing and UAT acceptance as separate stages and defect categories.
 - **View A (`WorkbenchPage`)**:
-  - Top: `SyncStatusBar` (`AUTH_REQUIRED` banner guiding daily Chrome extension / SSO refresh, `empty` / `partial` indicators, Mock seed button gated by `allow_mock_write`) + a cap of 3 unreleased monthly versions (`uat_passed_count`, `p0_p1_open_defects`, 8-stage distribution, UAT support count).
+  - Top: `SyncStatusBar` shows the selector's completed-item setting, `AUTH_REQUIRED`, `empty` / `partial`, and the Mock seed button under `allow_mock_write`. Version cards show the 6-stage distribution and a cap of 3 unreleased monthly versions. Edit the version freeze and release dates in the version card.
   - Tab 1: Personal workload cards (`WorkloadCard`) showing **hands-on active WIP**, cross-version load (`>= 3`), active collaboration load (`code_review` / `cross_test` + open UAT support hours), stage workday dwell, external blocker badges, and requirement-level `重复打回待复盘`. **NEVER show personal cumulative reopen or self-test failure totals on View A cards.**
-  - Tab 2: Person x 2–4 week schedule Gantt (`ScheduleGantt`) anchored on `today_date` (`Asia/Shanghai`), with explicit `待排期` (`unscheduled_items`) section for undated requirements instead of fabricated 7-day bars.
+  - Tab 2: Person x 2–4 week schedule Gantt anchored on `today_date` (`Asia/Shanghai`). End bars at planned test or version freeze. Show released UAT and acceptance capacity separately and use `待排期` (`unscheduled_items`) for undated work.
+  - Merge queue: Show the two source plan dates, explain skipped dates after import, and format conflicts with the visible source card number and title.
   - Tab 3: UAT Test Support Work Items (`UatSupportPanel`) with quick creation, filtering, accurate overall KPI counts, and status transitions.
-  - Right Drawer (`RequirementDrawer`): native `<dialog>` with `showModal()`, resets all form/defect draft state when switching `requirementId`, sends diff-only PATCH with `expected_row_version` (handles `409 Conflict` cleanly), supports nullable difficulty (`未评估`), external blocker fields, regression check, timeline, and defect logging.
+  - Right Drawer (`RequirementDrawer`): native `<dialog>` with `showModal()`, resets all form/defect draft state when switching `requirementId`, sends diff-only PATCH with `expected_row_version` (handles `409 Conflict` cleanly), uses a read-only version release date, supports four rework tags with latest-entry undo and nullable difficulty (`未评估`), external blocker fields, timeline, and defect logging.
 - **AI Center (`AiAssistantPage` — OpenCode ACP)**:
   - Shows ACP connection status (`opencode_acp` vs `mock_acp`, zero direct LLM APIs).
   - Daily / Weekly / Monthly report generator with deterministic template toggle (`use_ai_polish`), `template_only` / `rejected_ethics` badge handling, Markdown view, copy, and history.

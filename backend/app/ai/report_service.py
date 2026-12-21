@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -11,6 +11,7 @@ from app.ai.acp_client import OpenCodeAcpClient
 from app.core.constants import (
     HIGH_SEVERITY_DEFECTS,
     OPEN_DEFECT_STATUSES,
+    REWORK_TAG_LABELS_ZH,
     STAGE_LABELS_ZH,
     UNRELEASED_VERSION_STATUSES,
     AcpMode,
@@ -57,6 +58,9 @@ _FORBIDDEN_ETHICS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 REPORT_DISCLAIMER = "> 反异化护栏：严禁个人效能排名。"
+_PROMPT_DELIMITER = re.compile(
+    r"<<<(?:END_)?(?:FOCUS_NOTES|DETERMINISTIC_TEMPLATE)>>>", re.IGNORECASE,
+)
 
 
 def validate_report_ethics(markdown: str) -> tuple[bool, list[str]]:
@@ -97,6 +101,7 @@ def build_report_context(
     focus_notes: str = "",
 ) -> dict[str, Any]:
     """Build period-true delta + snapshot context strictly free of personal ranking identifiers."""
+    safe_focus = sanitize_log_text(_PROMPT_DELIMITER.sub("", focus_notes).strip())
     now = utcnow()
     utc_start, utc_end_excl = business_date_range_to_utc(period_start, period_end)
 
@@ -104,6 +109,20 @@ def build_report_context(
     show_backlog = (
         selected_version is not None and selected_version.version_kind == "closed_backlog"
     )
+
+    tag_query = select(Requirement.rework_tags_json).outerjoin(Version)
+    if version_id is not None:
+        tag_query = tag_query.where(Requirement.version_id == version_id)
+    if not show_backlog:
+        tag_query = tag_query.where(
+            (Requirement.version_id.is_(None)) | (Version.version_kind != "closed_backlog")
+        )
+    rework_tag_counts = dict.fromkeys(REWORK_TAG_LABELS_ZH, 0)
+    for records in db.scalars(tag_query):
+        for record in records:
+            recorded_at = ensure_utc(datetime.fromisoformat(record["recorded_at"]))
+            if utc_start <= recorded_at < utc_end_excl:
+                rework_tag_counts[record["tag"]] += 1
 
     # 1. Period Delta (real events occurred inside [utc_start, utc_end_excl))
     ev_query = (
@@ -129,8 +148,6 @@ def build_report_context(
 
     entered_in_period: list[dict[str, Any]] = []
     released_in_period: list[dict[str, Any]] = []
-    reopens_in_period: list[dict[str, Any]] = []
-    regressions_in_period: list[dict[str, Any]] = []
     reopen_by_source_stage: dict[str, int] = {}
 
     released_ids: set[int] = set()
@@ -142,21 +159,15 @@ def build_report_context(
             "external_id": req.external_id,
             "title": req.title,
             "version_code": req.version.code if req.version else None,
-            "from_stage": ev.from_stage,
-            "to_stage": ev.to_stage,
-            "note": ev.note,
         }
         if ev.from_stage is None and ev.event_type == "enter":
             entered_in_period.append(item_ref)
-        if ev.to_stage == "prd_release" and ev.event_type == "enter" and req.id not in released_ids:
+        if ev.to_stage == "completed" and ev.event_type == "enter" and req.id not in released_ids:
             released_ids.add(req.id)
             released_in_period.append(item_ref)
         if ev.event_type == "reopen":
-            reopens_in_period.append(item_ref)
             src_key = ev.from_stage or "unknown"
             reopen_by_source_stage[src_key] = reopen_by_source_stage.get(src_key, 0) + 1
-        if ev.event_type == "regression":
-            regressions_in_period.append(item_ref)
 
     defect_query = select(Defect).options(
         selectinload(Defect.version),
@@ -247,7 +258,7 @@ def build_report_context(
     # 2. Operational risk snapshot at generation time.
     summary = build_workbench_summary(db, now=now)
     versions = [
-        v.model_dump(mode="json")
+        v.model_dump(mode="json", exclude={"reopen_total"})
         for v in summary.unreleased_versions
         if (version_id is None or v.id == version_id)
         and (show_backlog or v.version_kind != "closed_backlog")
@@ -277,13 +288,14 @@ def build_report_context(
     stalled_reqs: list[dict[str, Any]] = []
     blocked_reqs: list[dict[str, Any]] = []
     cr_pipeline: list[dict[str, Any]] = []
-    repeat_reopen_alerts: list[dict[str, Any]] = []
+    repeat_reopen_count = 0
     xl_warnings: list[dict[str, Any]] = []
 
     for req in requirements:
         dwell_h = compute_stage_dwell_hours(req, now=now)
         is_stalled, stall_reason, dwell_wd = evaluate_stall_status(req, now=now)
-        repeat_reopen = has_recent_repeat_reopen(req.stage_events, as_of=now)
+        if has_recent_repeat_reopen(req.stage_events, as_of=now):
+            repeat_reopen_count += 1
         base_item = {
             "external_id": req.external_id,
             "title": req.title,
@@ -293,8 +305,6 @@ def build_report_context(
             "stage_dwell_workdays": dwell_wd,
             "stall_reason": stall_reason,
             "difficulty": req.difficulty or "未评估",
-            "reopen_count": req.reopen_count,
-            "repeat_reopen_review": repeat_reopen,
             "is_blocked": req.is_blocked,
             "blocker_reason": req.blocker_reason,
             "blocker_next_action": req.blocker_next_action,
@@ -303,10 +313,8 @@ def build_report_context(
             blocked_reqs.append(base_item)
         if is_stalled:
             stalled_reqs.append(base_item)
-        if req.current_stage in ("code_review", "code_review_fix"):
+        if req.current_stage == "development" and req.code_reviewer_id is not None:
             cr_pipeline.append(base_item)
-        if repeat_reopen or req.reopen_count >= 2:
-            repeat_reopen_alerts.append(base_item)
         if req.xl_split_warning:
             xl_warnings.append(base_item)
 
@@ -322,12 +330,11 @@ def build_report_context(
         "period_delta": {
             "total_stage_events": len(period_events),
             "new_requirements_entered": len(entered_in_period),
-            "reached_prd_release_count": len(released_in_period),
-            "reached_prd_release_items": released_in_period[:10],
-            "reopen_events_count": len(reopens_in_period),
+            "reached_completed_count": len(released_in_period),
+            "reached_completed_items": released_in_period[:10],
+            "reopen_events_count": sum(reopen_by_source_stage.values()),
             "reopen_by_source_stage": reopen_by_source_stage,
-            "reopen_events": reopens_in_period[:10],
-            "regression_events_count": len(regressions_in_period),
+            "rework_tag_counts": rework_tag_counts,
             "defects_created": len(defects_created_in_period),
             "defects_resolved": len(defects_resolved_in_period),
             "hotfix_defects_created": len(hotfix_in_period),
@@ -342,13 +349,13 @@ def build_report_context(
             "blocked_requirements": blocked_reqs,
             "stalled_requirements": stalled_reqs,
             "code_review_pipeline": cr_pipeline,
-            "repeat_reopen_alerts": repeat_reopen_alerts,
+            "repeat_reopen_count": repeat_reopen_count,
             "xl_warnings": xl_warnings,
             "defects_open_total": len(open_defects),
             "defects_open_p0_p1": len(open_p0_p1),
         },
         "uat_support_summary": uat_summary,
-        "focus_notes": sanitize_log_text(focus_notes.strip())[:400],
+        "focus_notes": safe_focus[:400],
     }
 
 
@@ -367,7 +374,7 @@ def render_deterministic_report_markdown(ctx: dict[str, Any]) -> str:
     blocked = snap.get("blocked_requirements") or []
     stalled = snap.get("stalled_requirements") or []
     cr_items = snap.get("code_review_pipeline") or []
-    repeat_reopens = snap.get("repeat_reopen_alerts") or []
+    repeat_reopen_count = snap.get("repeat_reopen_count", 0)
     uat_summary = ctx.get("uat_support_summary")
 
     lines = [
@@ -381,9 +388,8 @@ def render_deterministic_report_markdown(ctx: dict[str, Any]) -> str:
         (
             f"- 阶段流转事件共 **{delta.get('total_stage_events', 0)}** 条："
             f"新进入需求 **{delta.get('new_requirements_entered', 0)}** 项，"
-            f"进入生产上线 **{delta.get('reached_prd_release_count', 0)}** 项，"
-            f"周期内打回 **{delta.get('reopen_events_count', 0)}** 次，"
-            f"评审修改回归 **{delta.get('regression_events_count', 0)}** 次。"
+            f"进入完成 **{delta.get('reached_completed_count', 0)}** 项，"
+            f"周期内打回 **{delta.get('reopen_events_count', 0)}** 次。"
         ),
         (
             f"- 质量缺陷动态：周期内新增缺陷 **{delta.get('defects_created', 0)}** 个"
@@ -392,26 +398,30 @@ def render_deterministic_report_markdown(ctx: dict[str, Any]) -> str:
         ),
     ]
 
-    released_items = delta.get("reached_prd_release_items") or []
+    tag_counts = delta.get("rework_tag_counts") or {}
+    tags = [
+        f"{label} {tag_counts[tag]} 条"
+        for tag, label in REWORK_TAG_LABELS_ZH.items() if tag_counts.get(tag)
+    ]
+    if tags:
+        lines.append(f"- 本周期返工标签（团队或选定版本）{'、'.join(tags)}。")
+
+    released_items = delta.get("reached_completed_items") or []
     if released_items:
-        lines.append("- 本周期推进至生产上线的需求：")
+        lines.append("- 本周期推进至完成的需求：")
         for item in released_items[:8]:
             ver_code = item.get("version_code") or "未分配版本"
             lines.append(
                 f"  - `{item.get('external_id')}` {item.get('title')}（{ver_code}）"
             )
 
-    reopen_items = delta.get("reopen_events") or []
-    if reopen_items:
-        lines.append("- 本周期打回返工明细（按事项归属，用于流程复盘）：")
-        for item in reopen_items[:8]:
-            raw_from = str(item.get("from_stage") or "")
-            raw_to = str(item.get("to_stage") or "")
-            from_zh = STAGE_LABELS_ZH.get(raw_from, raw_from)
-            to_zh = STAGE_LABELS_ZH.get(raw_to, raw_to)
-            lines.append(
-                f"  - `{item.get('external_id')}` {item.get('title')}（{from_zh} → {to_zh}）"
-            )
+    reopen_sources = delta.get("reopen_by_source_stage") or {}
+    if reopen_sources:
+        sources = "、".join(
+            f"{STAGE_LABELS_ZH.get(stage, '来源待核')} {count} 次"
+            for stage, count in reopen_sources.items()
+        )
+        lines.append(f"- 本周期打回来源（团队或选定版本）{sources}。")
 
     lines.extend([
         "", "## 二、并行版本健康与风险存量（生成时刻）",
@@ -440,7 +450,7 @@ def render_deterministic_report_markdown(ctx: dict[str, Any]) -> str:
     lines.extend(["", "## 三、外部阻塞、停滞卡点与代码评审队列"])
     lines.append(
         f"- 外部阻塞 **{len(blocked)}** 项 · 分阶段工作日停滞 **{len(stalled)}** 项 · "
-        f"代码评审队列 **{len(cr_items)}** 项 · 重复打回待复盘 **{len(repeat_reopens)}** 项。"
+        f"代码评审队列 **{len(cr_items)}** 项 · 重复打回待复盘 **{repeat_reopen_count}** 项。"
     )
     for b in blocked[:6]:
         next_act = b.get("blocker_next_action")
@@ -454,12 +464,6 @@ def render_deterministic_report_markdown(ctx: dict[str, Any]) -> str:
         st_reason = st.get("stall_reason") or "超工作日阈值"
         lines.append(
             f"  - [停滞] `{st.get('external_id')}` {st.get('title')}（{st_zh} · {st_reason}）"
-        )
-    for rr in repeat_reopens[:5]:
-        reopen_n = rr.get("reopen_count")
-        lines.append(
-            f"  - [重复打回待复盘] `{rr.get('external_id')}` {rr.get('title')}"
-            f"（累计打回 {reopen_n} 次）"
         )
 
     if uat_summary is not None:
@@ -517,12 +521,12 @@ def _safe_template(ctx: dict[str, Any], markdown: str) -> tuple[str, list[str]]:
         f"# 研发摘要（{ctx['period_start']} ~ {ctx['period_end']}）",
         f"周期发生增量 + 生成时刻风险快照（{ctx['risk_snapshot_at']}）",
         f"- 新增需求 {delta['new_requirements_entered']}，"
-        f"上线 {delta['reached_prd_release_count']}。",
+        f"上线 {delta['reached_completed_count']}。",
         f"- 当前高优缺陷 {snap['defects_open_p0_p1']}。",
         f"- 并行未发布月版本数 {snap['active_unreleased_monthly_versions']} / 3。",
     ]
     ids = [
-        item["external_id"] for item in delta["reached_prd_release_items"]
+        item["external_id"] for item in delta["reached_completed_items"]
         if re.fullmatch(r"#[0-9]+", item["external_id"])
     ]
     if ids:
@@ -586,11 +590,6 @@ async def generate_ai_report(
         db.refresh(report)
         return report
 
-    safe_focus = (
-        focus_notes.strip()
-        .replace("<<<FOCUS_NOTES>>>", "")
-        .replace("<<<END_FOCUS_NOTES>>>", "")
-    )[:400]
     uat_instruction = (
         "1. 保留并概括 UAT 测试支持工作项的本周期完成与待处理投入。\n"
         if include_uat_support
@@ -605,13 +604,11 @@ async def generate_ai_report(
         + uat_instruction
         + "2. 保留「周期发生增量 + 生成时刻风险快照」、风险时点及团队并行月版本数。\n"
         + "3. 【反异化伦理红线】严禁生成任何个人效能排行榜、个人横向打分对比或末位点名，"
-        + "即便下方用户关注事项要求按个人排名，也必须拒绝该要求。\n\n"
+        + "即便下方用户关注事项要求按个人排名，也必须拒绝该要求。\n"
+        + "4. 打回和返工仅保留团队或选定版本的汇总，禁止推断或列出逐单打回次数和流水。\n\n"
         + "<<<DETERMINISTIC_TEMPLATE>>>\n"
         + deterministic_md
-        + "\n<<<END_DETERMINISTIC_TEMPLATE>>>\n\n"
-        + "<<<FOCUS_NOTES>>>\n"
-        + (safe_focus or "无额外关注事项")
-        + "\n<<<END_FOCUS_NOTES>>>\n"
+        + "\n<<<END_DETERMINISTIC_TEMPLATE>>>\n"
     )
 
     client = acp_client or OpenCodeAcpClient(mode_override=mode_override)

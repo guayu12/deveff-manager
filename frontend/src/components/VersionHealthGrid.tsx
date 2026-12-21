@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -13,6 +14,7 @@ import {
   VERSION_KIND_LABELS,
   type VersionBrief,
   type VersionHealthSummary,
+  type VersionPatch,
   type VersionStatus,
   type WorkbenchSummaryResponse,
 } from '../api/types';
@@ -24,6 +26,7 @@ interface VersionHealthGridProps {
   selectedVersionId: number | null;
   onSelectVersion: (versionId: number | null) => void;
   onChangeVersionStatus?: (version: Pick<VersionBrief, 'id' | 'updated_at'>, status: VersionStatus) => void;
+  onSaveVersionSchedule?: (id: number, patch: VersionPatch) => Promise<unknown>;
   versionChangePending?: boolean;
   versionChangeError?: string;
 }
@@ -34,6 +37,60 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   frozen: { label: '封板验收', cls: 'bg-amber-50 text-amber-800' },
   released: { label: '已发布', cls: 'bg-emerald-50 text-emerald-700' },
 };
+
+const actionStyle = 'rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-700 disabled:opacity-50';
+
+function VersionScheduleEditor({ version, save, busy }: {
+  version: VersionHealthSummary;
+  save: NonNullable<VersionHealthGridProps['onSaveVersionSchedule']>;
+  busy: boolean;
+}) {
+  const [draft, setDraft] = useState<{ freeze: string; release: string; updatedAt: string }>();
+  return draft ? (
+    <form className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2 sm:grid-cols-2"
+      aria-label={`编辑 ${version.code} 排期`}
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        try {
+          await save(version.id, {
+            planned_freeze_date: draft.freeze || null,
+            planned_release_date: draft.release || null,
+            expected_updated_at: draft.updatedAt,
+          });
+          setDraft(undefined);
+        } catch {
+          // The mutation error appears above the grid. Keep the draft available for review.
+        }
+      }}
+    >
+      <label className="flex flex-col gap-1 text-xs">计划封板日
+        <input type="date" value={draft.freeze} disabled={busy}
+          className="rounded border border-slate-300 bg-white p-1.5"
+          onChange={(event) => setDraft({ ...draft, freeze: event.target.value })} />
+      </label>
+      <label className="flex flex-col gap-1 text-xs">计划上线日
+        <input type="date" value={draft.release} disabled={busy}
+          className="rounded border border-slate-300 bg-white p-1.5"
+          onChange={(event) => setDraft({ ...draft, release: event.target.value })} />
+      </label>
+      <div className="flex gap-2 sm:col-span-2">
+        <button type="submit" className={actionStyle} disabled={busy}>保存排期</button>
+        <button type="button" className={actionStyle} disabled={busy}
+          onClick={() => setDraft(undefined)}>取消</button>
+      </div>
+    </form>
+  ) : (
+    <button type="button" className={actionStyle} disabled={busy || !version.updated_at}
+      onClick={() => version.updated_at && setDraft({
+        freeze: version.planned_freeze_date ?? '',
+        release: version.planned_release_date ?? '',
+        updatedAt: version.updated_at,
+      })}>
+      编辑排期
+    </button>
+  );
+}
 
 function VersionCard({
   version,
@@ -93,8 +150,7 @@ function VersionCard({
         />
       </div>
 
-      {/* 8-stage balanced 4x2 mini distribution */}
-      <div className="mt-3 grid grid-cols-4 gap-1 text-center tabular-nums">
+      <div className="mt-3 grid grid-cols-3 gap-1 text-center tabular-nums">
         {STAGE_ORDER.map((stage) => (
           <div key={stage} className="rounded bg-slate-50 px-1 py-1">
             <div className="text-xs font-semibold text-slate-800">
@@ -168,6 +224,7 @@ export function VersionHealthGrid({
   selectedVersionId,
   onSelectVersion,
   onChangeVersionStatus,
+  onSaveVersionSchedule,
   versionChangePending,
   versionChangeError,
 }: VersionHealthGridProps) {
@@ -193,14 +250,20 @@ export function VersionHealthGrid({
         selected={selectedVersionId === version.id}
         onSelect={() => onSelectVersion(selectedVersionId === version.id ? null : version.id)}
       />
-      {onChangeVersionStatus && (
-        <button type="button" disabled={versionChangePending}
-          aria-label={`标为已发布 ${version.code}`}
-          onClick={() => onChangeVersionStatus(version, 'released')}
-          className="rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-700">
-          标为已发布
-        </button>
-      )}
+      <div className="flex flex-wrap items-start gap-2">
+        {onChangeVersionStatus && (
+          <button type="button" disabled={versionChangePending}
+            aria-label={`标为已发布 ${version.code}`}
+            onClick={() => onChangeVersionStatus(version, 'released')}
+            className={actionStyle}>
+            标为已发布
+          </button>
+        )}
+        {onSaveVersionSchedule && (
+          <VersionScheduleEditor version={version} save={onSaveVersionSchedule}
+            busy={Boolean(versionChangePending)} />
+        )}
+      </div>
     </article>
   );
 

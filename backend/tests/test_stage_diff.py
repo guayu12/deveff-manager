@@ -8,64 +8,39 @@ from sqlalchemy.orm import Session
 from app.collector.base import ScrapedRequirement
 from app.collector.identity import resolve_or_create_user
 from app.collector.playwright_collector import normalize_stage
-from app.models import CollaborationCredit, Requirement, RequirementStageEvent, UserIdentity
+from app.models import Requirement, RequirementStageEvent, UserIdentity
 from app.services.quality_service import has_ever_repeat_reopen, has_recent_repeat_reopen
 from app.services.stage_diff_service import (
-    apply_stage_transition,
     classify_stage_transition,
     sync_scraped_requirements,
 )
 
 
-def test_explicit_eight_stage_transition_classification() -> None:
-    # Forward transitions — including skipping stages across sync gaps
-    assert classify_stage_transition("clarification", "development") == "forward"
-    assert classify_stage_transition("cross_test", "code_review") == "forward"
-    assert classify_stage_transition("code_review", "code_review_fix") == "forward"
-    # Critical Wave 1 regression: cross_test -> code_review_fix is FORWARD, never reopen!
-    assert classify_stage_transition("cross_test", "code_review_fix") == "forward"
-    assert classify_stage_transition("uat_test", "prd_release") == "forward"
-
-    # Same stage is noop
-    assert classify_stage_transition("development", "development") == "noop"
-
-    # Regression verification: code_review_fix -> cross_test with needs_regression=True
-    assert (
-        classify_stage_transition("code_review_fix", "cross_test", needs_regression=True)
-        == "regression"
-    )
-    assert (
-        classify_stage_transition("code_review_fix", "cross_test", needs_regression=False)
-        == "reopen"
-    )
-
-    # Genuine backward reopens
-    assert classify_stage_transition("cross_test", "development") == "reopen"
-    assert classify_stage_transition("code_review", "development") == "reopen"
-    assert classify_stage_transition("uat_test", "development") == "reopen"
-    assert classify_stage_transition("uat_test", "code_review_fix") == "reopen"
-    assert classify_stage_transition("prd_release", "uat_test") == "reopen"
+def test_explicit_six_stage_transition_classification() -> None:
+    stages = ("new", "tech_review", "development", "uat_test", "uat_acceptance", "completed")
+    for left_index, left in enumerate(stages):
+        for right_index, right in enumerate(stages):
+            expected = (
+                "noop" if left_index == right_index
+                else "forward" if left_index < right_index else "reopen"
+            )
+            assert classify_stage_transition(left, right) == expected
 
 
-def test_longest_key_first_normalize_stage_never_falls_back_to_clarification() -> None:
+def test_longest_key_and_exact_terminal_matching() -> None:
     mapping = {
-        "测试中": "cross_test",
-        "UAT测试中": "uat_test",
-        "代码评审": "code_review",
-        "代码评审修改中": "code_review_fix",
-        "开发中": "development",
+        "测试中": "development", "UAT测试中": "uat_test", "技术方案评审中": "tech_review",
+        "完成": "completed", "生产验收中": "completed",
     }
-    assert normalize_stage("UAT测试中", mapping) == "uat_test"
-    assert normalize_stage("代码评审修改中", mapping) == "code_review_fix"
-    assert normalize_stage("代码评审", mapping) == "code_review"
-    assert normalize_stage("uat_test", mapping) == "uat_test"
-    # Unknown status MUST return None (never silently coerce to clarification!)
-    assert normalize_stage("已取消", mapping) is None
-    assert normalize_stage("挂起待评估", mapping) is None
-    assert normalize_stage("", mapping) is None
+    assert normalize_stage("正在 UAT测试中", mapping) == "uat_test"
+    assert normalize_stage("技术方案评审中", mapping) == "tech_review"
+    for label in ("完成", "生产验收中", "completed"):
+        assert normalize_stage(label, mapping) == "completed"
+    for label in ("已取消", "未完成", "生产验收中但未结束", ""):
+        assert normalize_stage(label, mapping) is None
 
 
-def test_append_only_stage_diff_reopen_decay_and_auto_credits(db_session: Session) -> None:
+def test_append_only_stage_diff_reopen_decay(db_session: Session) -> None:
     t0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
 
     # 1. Initial sync creates requirement (nullable difficulty = None!) + 1 enter event
@@ -86,7 +61,7 @@ def test_append_only_stage_diff_reopen_decay_and_auto_credits(db_session: Sessio
                 stage_entered_at=t0,
                 planned_start_date=date(2026, 12, 10),
                 planned_test_date=date(2026, 12, 14),
-                planned_release_date=date(2026, 12, 18),
+                version_planned_release_date=date(2026, 12, 18),
             )
         ],
         synced_at=t0,
@@ -121,11 +96,11 @@ def test_append_only_stage_diff_reopen_decay_and_auto_credits(db_session: Sessio
     db_session.refresh(req)
     assert req.stage_entered_at.replace(tzinfo=UTC) == t0
 
-    # 3. Move to cross_test, reopen twice within 18 hours -> triggers repeat_reopen_review
+    # 3. Move to UAT testing, reopen twice within 18 hours -> triggers repeat_reopen_review
     t2 = t0 + timedelta(hours=36)
     sync_scraped_requirements(
         db_session,
-        [ScrapedRequirement(external_id="SB-9001", title="订单并发幂等改造", stage="cross_test")],
+        [ScrapedRequirement(external_id="SB-9001", title="订单并发幂等改造", stage="uat_test")],
         synced_at=t2,
     )
     t3 = t2 + timedelta(hours=4)
@@ -139,7 +114,7 @@ def test_append_only_stage_diff_reopen_decay_and_auto_credits(db_session: Sessio
     t4 = t3 + timedelta(hours=5)
     sync_scraped_requirements(
         db_session,
-        [ScrapedRequirement(external_id="SB-9001", title="订单并发幂等改造", stage="cross_test")],
+        [ScrapedRequirement("SB-9001", "订单并发幂等改造", "uat_acceptance")],
         synced_at=t4,
     )
     t5 = t4 + timedelta(hours=6)
@@ -166,26 +141,8 @@ def test_append_only_stage_diff_reopen_decay_and_auto_credits(db_session: Sessio
     # Within 72h of t5: active; after 73h: decayed
     assert has_recent_repeat_reopen(events, as_of=t5 + timedelta(hours=12)) is True
     assert has_recent_repeat_reopen(events, as_of=t5 + timedelta(hours=73)) is False
+    assert has_recent_repeat_reopen(events, as_of=t4) is False
 
-    # 4. Forward exits from cross_test -> code_review -> uat_test auto-record collaboration credits
-    t6 = t5 + timedelta(hours=2)
-    apply_stage_transition(db_session, req, "cross_test", source="manual", occurred_at=t6)
-    apply_stage_transition(
-        db_session, req, "code_review", source="manual", occurred_at=t6 + timedelta(hours=2)
-    )
-    apply_stage_transition(
-        db_session, req, "uat_test", source="manual", occurred_at=t6 + timedelta(hours=4)
-    )
-    db_session.commit()
-
-    credits = list(
-        db_session.scalars(
-            select(CollaborationCredit).where(CollaborationCredit.requirement_id == req.id)
-        )
-    )
-    credit_types = {c.credit_type for c in credits}
-    assert "cross_test" in credit_types
-    assert "code_review" in credit_types
 
 
 def test_local_schedule_override_protects_dates_and_preserves_baseline(
@@ -201,7 +158,6 @@ def test_local_schedule_override_protects_dates_and_preserves_baseline(
                 stage="development",
                 planned_start_date=date(2026, 12, 10),
                 planned_test_date=date(2026, 12, 15),
-                planned_release_date=date(2026, 12, 20),
             )
         ],
         synced_at=t0,
@@ -225,7 +181,6 @@ def test_local_schedule_override_protects_dates_and_preserves_baseline(
                 stage="development",
                 planned_start_date=date(2026, 12, 10),
                 planned_test_date=date(2026, 12, 14),
-                planned_release_date=date(2026, 12, 19),
             )
         ],
         synced_at=t0 + timedelta(hours=6),

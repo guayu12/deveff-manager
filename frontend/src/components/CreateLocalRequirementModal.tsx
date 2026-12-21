@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useCreateLocalRequirement, useCreateVersion, useVersions } from '../api/hooks';
 import { DIFFICULTY_META, STAGE_LABELS, STAGE_ORDER, type DeveloperBrief, type DifficultyTier, type StageName } from '../api/types';
+import { VersionReleaseNote } from './VersionReleaseNote';
 import { WorkbenchDialog } from './WorkbenchDialog';
 
 const fieldStyle = 'flex flex-col gap-1 text-sm [&>input]:rounded [&>input]:border [&>input]:border-slate-300 [&>input]:px-2 [&>input]:py-1.5 [&>select]:rounded [&>select]:border [&>select]:border-slate-300 [&>select]:p-1.5';
@@ -35,10 +36,10 @@ export function CreateLocalRequirementModal({ developers, onClose, onCreated }: 
       difficulty: (value('difficulty') || null) as DifficultyTier | null,
       planned_start_date: value('start') || null,
       planned_test_date: value('test') || null,
-      planned_release_date: value('release') || null,
     }, { onSuccess: (req) => onCreated(req.id) });
   }
 
+  const selectedVersion = selectableVersions.find((entry) => String(entry.id) === version);
   const error = create.error ?? versions.error ?? createVersion.error;
   return (
     <WorkbenchDialog title="新建本地任务" onClose={onClose} closeDisabled={create.isPending || createVersion.isPending}>
@@ -92,11 +93,11 @@ export function CreateLocalRequirementModal({ developers, onClose, onCreated }: 
               })}>保存版本</button>
           </fieldset>
         )}
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className={fieldStyle}>计划开始<input name="start" type="date" /></label>
           <label className={fieldStyle}>计划提测<input name="test" type="date" /></label>
-          <label className={fieldStyle}>计划上线<input name="release" type="date" /></label>
         </div>
+        <VersionReleaseNote code={selectedVersion?.code} date={selectedVersion?.planned_release_date} />
         <button type="submit" disabled={create.isPending || createVersion.isPending}
           className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
           {create.isPending ? '创建中…' : '创建本地任务'}

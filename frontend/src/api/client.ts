@@ -8,6 +8,7 @@ import type {
   LocalRequirementCreate,
   LocalRequirementChoice,
   MergeBatchResolve,
+  MergeBatchResponse,
   MergeCandidate,
   MergeQueue,
   MergeQueueSummary,
@@ -20,6 +21,7 @@ import type {
   RequirementDetailResponse,
   RequirementPatchRequest,
   RequirementTimelineResponse,
+  ReworkTagCreate,
   StageName,
   SyncRunResponse,
   SyncStatusResponse,
@@ -64,6 +66,18 @@ function formatErrorDetail(detail: unknown, fallback: string): string {
   }
   if (detail && typeof detail === 'object') {
     if ('message' in detail && typeof detail.message === 'string') {
+      if ('offending_items' in detail && Array.isArray(detail.offending_items)) {
+        const reasons = detail.offending_items.flatMap((item) => {
+          if (typeof item?.external_id !== 'string' || typeof item.reason !== 'string') return [];
+          const number = item.external_id.startsWith('#') ? item.external_id : `#${item.external_id}`;
+          const title = item.title ? `（${item.title}）` : '';
+          return [`${number}${title}：${item.reason}`];
+        });
+        if (!reasons.length) return detail.message;
+        const hasGeneralErrors = 'general_errors' in detail
+          && Array.isArray(detail.general_errors) && detail.general_errors.length > 0;
+        return (hasGeneralErrors ? [detail.message, ...reasons] : reasons).join('；');
+      }
       const ids = 'candidate_ids' in detail && Array.isArray(detail.candidate_ids)
         ? detail.candidate_ids.join('、')
         : 'candidate_id' in detail && typeof detail.candidate_id === 'number'
@@ -128,7 +142,7 @@ export const api = {
       method: 'POST', body: JSON.stringify(payload),
     }),
   resolveMergeBatch: (payload: MergeBatchResolve) =>
-    requestJson<{ resolved_count: number }>('/merge-queue/batch-resolve', {
+    requestJson<MergeBatchResponse>('/merge-queue/batch-resolve', {
       method: 'POST', body: JSON.stringify(payload),
     }),
   getUnlinkedMirrors: () => requestJson<MirrorItem[]>('/mirror-items?linked_status=unlinked'),
@@ -169,6 +183,16 @@ export const api = {
 
   getRequirementTimeline: (id: number) =>
     requestJson<RequirementTimelineResponse>(`/requirements/${id}/timeline`),
+
+  addReworkTag: (id: number, payload: ReworkTagCreate) =>
+    requestJson<RequirementDetailResponse>(`/requirements/${id}/rework-tags`, {
+      method: 'POST', body: JSON.stringify(payload),
+    }),
+  undoReworkTag: (id: number, recordId: string, expectedRowVersion: number) =>
+    requestJson<RequirementDetailResponse>(
+      `/requirements/${id}/rework-tags/${encodeURIComponent(recordId)}?expected_row_version=${expectedRowVersion}`,
+      { method: 'DELETE' },
+    ),
 
   patchRequirement: (id: number, payload: RequirementPatchRequest) =>
     requestJson<RequirementDetailResponse>(`/requirements/${id}`, {

@@ -153,15 +153,12 @@ async def execute_sync_run(
                 items = result.items
                 if mode == "mock":
                     if collector is None and items:
-                        local_items = [replace(items[0], stage="self_test"), *items[1:]]
-                        # Use a fixture already in self_test for the phase discrepancy demo.
-                        demo = next((item for item in items if item.stage == "self_test"), items[0])
-                        local_items = items if demo.stage == "self_test" else local_items
+                        demo = next(
+                            (item for item in items if item.stage == "development"), items[0],
+                        )
                         histories = build_mock_initial_stage_histories(started)
-                        if demo.stage != "self_test":
-                            histories.pop(demo.external_id, None)
                         diff = sync_scraped_requirements(
-                            db, local_items, synced_at=stamp, event_source="mock",
+                            db, items, synced_at=stamp, event_source="mock",
                             initial_histories_by_ext_id=histories,
                         )
                         enrich_mock_history_and_quality(db, ref_now=started)
@@ -174,7 +171,7 @@ async def execute_sync_run(
                             if item.external_id == demo.external_id else item for item in items
                         ] + [replace(
                             demo, external_id="SB-DEMO-NEW", title="神兵新增：部署验收核对",
-                            stage="clarification", stage_raw="需求澄清",
+                            stage="new", stage_raw="新建",
                         )]
                     else:
                         diff = sync_scraped_requirements(

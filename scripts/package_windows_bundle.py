@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Build and validate the self-contained Windows x64 deployment ZIP."""
 
 from __future__ import annotations
@@ -92,19 +91,10 @@ DELTA_SOURCES = (
     "backend/pyproject.toml", "backend/uv.lock", REQUIREMENTS, "backend/.env.example",
     "backend/config/shenbing_selectors.example.yaml",
 )
-REVISIONS = (
-    ("20261216_0001", "initial_schema"),
-    ("20261217_0002", "dual_ledger_and_merge_queue"),
-    ("20261217_0003", "review_fixes_and_internal_id"),
-    ("20261217_0004", "version_kind_and_activity_watermark"),
-    ("20261217_0005", "baseline_evidence_and_activity_checks"),
-    ("20261217_0006", "stage_observation"),
-)
-REQUIRED_MIGRATIONS = {
-    revision: f"backend/alembic/versions/{revision}_{name}.py"
-    for revision, name in REVISIONS
-}
-COMMON_REQUIRED = REQUIRED_APP_FILES | set(REQUIRED_MIGRATIONS.values()) | {
+INITIAL_REVISION = "20261218_0001"
+INITIAL_MIGRATION = f"backend/alembic/versions/{INITIAL_REVISION}_initial_schema.py"
+COMMON_REQUIRED = REQUIRED_APP_FILES | {
+    INITIAL_MIGRATION,
     "WINDOWS_PROBE_QUICKSTART.md", MANIFEST, "deveff.bat", "scripts/deveff.sh",
     "frontend/dist/index.html", "backend/alembic/env.py", "backend/alembic.ini",
     "backend/pyproject.toml", "backend/uv.lock", REQUIREMENTS, "backend/.env.example",
@@ -150,9 +140,9 @@ def forbidden(name: str) -> bool:
     parts = PurePosixPath(name.lower()).parts
     return (
         any(
-            part in SKIP_NAMES or part.startswith(".env") or ".db" in part or ".sqlite" in part
+            part in SKIP_NAMES or part.startswith((".env", "shenbing_selectors"))
+            or ".db" in part or ".sqlite" in part
             or PurePosixPath(part).suffix in SKIP_SUFFIXES
-            or part.startswith("shenbing_selectors")
             for part in parts
         )
         or parts[:2] == ("backend", "tests")
@@ -370,7 +360,7 @@ def audit_wheels(payload: dict[str, bytes]) -> dict[str, list[str]]:
                 if stat.S_ISLNK(entry.external_attr >> 16):
                     raise ValueError(f"Symlink in wheel: {path}: {entry.filename}")
                 name = entry.filename.lower()
-                if name.endswith(".ps1") or name.endswith("/browse.exe") or name == "browse.exe":
+                if name.endswith((".ps1", "/browse.exe")) or name == "browse.exe":
                     raise ValueError(f"Prohibited tool in wheel: {path}: {entry.filename}")
                 if name.endswith(".exe"):
                     # These two helper binaries ship in the locked PyWin32 dependency of MCP.
@@ -386,29 +376,27 @@ def validate_migrations(archive: ZipFile) -> None:
     revisions = {
         path.removeprefix("deveff/") for path in archive.namelist()
         if path.startswith("deveff/backend/alembic/versions/")
-        and path.endswith(".py") and not path.endswith("/__init__.py")
+        and path.endswith(".py")
     }
-    if revisions != set(REQUIRED_MIGRATIONS.values()):
+    if revisions != {INITIAL_MIGRATION}:
         raise ValueError("Unexpected Alembic revision files in Windows bundle")
-    parent: str | None = None
-    for revision, path in REQUIRED_MIGRATIONS.items():
-        source = archive.read(f"deveff/{path}").decode("utf-8")
-        declared = {}
-        for node in ast.parse(source, filename=path, feature_version=(3, 11)).body:
-            targets = (
-                node.targets if isinstance(node, ast.Assign)
-                else [node.target] if isinstance(node, ast.AnnAssign)
-                else []
-            )
-            for target in targets:
-                if (
-                    isinstance(target, ast.Name) and target.id in {"revision", "down_revision"}
-                    and isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
-                ):
-                    declared[target.id] = ast.literal_eval(node.value)
-        if declared != {"revision": revision, "down_revision": parent}:
-            raise ValueError(f"Broken Alembic migration chain at {path}")
-        parent = revision
+    source = archive.read(f"deveff/{INITIAL_MIGRATION}").decode("utf-8")
+    declared = {}
+    for node in ast.parse(source, filename=INITIAL_MIGRATION, feature_version=(3, 11)).body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        for target in targets:
+            if (
+                isinstance(target, ast.Name) and target.id in {"revision", "down_revision"}
+                and node.value is not None
+            ):
+                declared[target.id] = ast.literal_eval(node.value)
+    if declared != {"revision": INITIAL_REVISION, "down_revision": None}:
+        raise ValueError(f"Invalid Alembic initial revision at {INITIAL_MIGRATION}")
 
 
 # Application-owned assets have a small set of public dependencies. Wheel and
@@ -428,15 +416,80 @@ _PRIVATE_IPV4 = re.compile(
     r"(?:\.\d{1,3}){2}(?![\d.])",
 )
 _KEY_BLOCK = re.compile(r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----")
+_LOCAL_PATH = re.compile(
+    r"(?<!\w)/(?:Users|home|Volumes|private/(?:tmp|var/folders)|tmp)/[^\s/<>'\x22\x60]+"
+    r"|(?<!\w)[a-z]:[\\/]+(?:Users|Documents and Settings|local_dev)(?:[\\/]+|\b)",
+    re.IGNORECASE,
+)
+_TOKEN_KEYS = {"deveff_manager_token", "deveff_ingest_token", "playwright_mcp_extension_token"}
+_TOKEN_KEY_PATTERN = "|".join(sorted(_TOKEN_KEYS))
+_TOKEN_ASSIGNMENT = re.compile(
+    rf"""(?:\b(?:{_TOKEN_KEY_PATTERN})\b["']?[ \t]*="""
+    rf"""|(?P<quote>["'])(?:{_TOKEN_KEY_PATTERN})(?P=quote)[ \t]*:)[ \t]*"""
+    r"""(?P<value>"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'"""
+    r"""|<[^>\r\n]*>|[^ \t\r\n"';,\x60<>]+)?""",
+    re.IGNORECASE,
+)
+_TOKEN_PLACEHOLDERS = {"[redacted]", "changeme", "placeholder", "your_token_here", "example_token"}
+
+
+def _is_plaintext_token(value: str) -> bool:
+    value = value.strip()
+    return bool(
+        value and value.casefold() not in _TOKEN_PLACEHOLDERS
+        and not (value.startswith("<") and value.endswith(">"))
+    )
+
+
+def _has_token_assignment(text: str) -> bool:
+    for assignment in _TOKEN_ASSIGNMENT.finditer(text):
+        value = assignment["value"] or ""
+        if value.startswith(("'", '"')) and value[-1] == value[0]:
+            value = value[1:-1]
+        if _is_plaintext_token(value):
+            return True
+    return False
+
+
+def _json_has_plaintext_token(text: str, name: str) -> bool:
+    try:
+        # Preserve repeated object keys so every value is checked, including overwritten ones.
+        pending = [json.loads(text, object_pairs_hook=tuple)]
+    except (ValueError, RecursionError):
+        raise ValueError(f"Invalid JSON in public member: {name}") from None
+    while pending:
+        node = pending.pop()
+        if isinstance(node, tuple):
+            for key, value in node:
+                if (
+                    key.casefold() in _TOKEN_KEYS and isinstance(value, str)
+                    and _is_plaintext_token(value)
+                ):
+                    return True
+                pending.extend((key, value))
+        elif isinstance(node, list):
+            pending.extend(node)
+        elif isinstance(node, str) and _has_token_assignment(node):
+            return True
+    return False
 
 
 def check_public_content(name: str, content: bytes) -> None:
     rel = name.removeprefix("deveff/")
-    if rel.startswith((f"{KIT}/", "offline-wheels/")):
+    is_json = rel.lower().endswith(".json")
+    vendor_file = rel.startswith((f"{KIT}/", "offline-wheels/"))
+    if vendor_file and not is_json:
         return
     text = content.decode("utf-8")
+    has_token = _json_has_plaintext_token(text, name) if is_json else _has_token_assignment(text)
+    if has_token:
+        raise ValueError(f"Plaintext token assignment in public member: {name}")
+    if vendor_file:
+        return
     if _CONTRACT_MARKERS.search(text) or _PRIVATE_IPV4.search(text) or _KEY_BLOCK.search(text):
         raise ValueError(f"Private configuration or contract in public member: {name}")
+    if _LOCAL_PATH.search(text):
+        raise ValueError(f"Local machine path in public member: {name}")
     for literal in _HTTP_URL.findall(text):
         url = urlsplit(literal.rstrip("]),."))
         host = url.hostname

@@ -27,9 +27,9 @@ description: "MCP v2 SDK, Playwright-only Phase 1 offline-kit node entry, Chrome
    - Require non-empty semicolon-separated `--allowed-origins` derived from `MCP_ALLOWED_ORIGINS` / `SHENBING_BASE_URL` (refuse launch if empty).
    - **Never** invoke `browser_run_code_unsafe`. **Never** store or log plaintext passwords, tokens, cookies, or auth query params — always sanitize via `app/core/redaction.py` before storing snapshots or returning diagnostics.
    - Run unified SSO URL/title/DOM + origin verification in both `collect` and `inspect_snapshot`; abort immediately with `AUTH_REQUIRED` (`sync_runs.status = "auth_required"`).
-5. **Configurable 8-Stage Extraction & Honest Statuses**:
+5. **Configurable 6-Stage Extraction & Honest Statuses**:
    - Externalize all Shenbing URLs/selectors/stage mappings in `backend/config/shenbing_selectors.yaml`.
-   - Apply exact stage rules first, then longest-key-first matching onto the exact 8 canonical stages (`clarification` -> `development` -> `self_test` -> `cross_test` -> `code_review` -> `code_review_fix` -> `uat_test` -> `prd_release`). Return `None` for unknown stages (NEVER fall back to `clarification`).
+   - Apply exact stage rules first (strict exact-match only for terminal `completed`, mapping Shenbing `生产部署中`/`生产验收中`/`完成` to `completed`), then longest-key-first matching onto the exact 6 canonical stages (`new` -> `tech_review` -> `development` -> `uat_test` -> `uat_acceptance` -> `completed`). Return `None` for unknown stages (NEVER fall back to `new`).
    - Return `status="empty"` when 0 structured requirements are extracted, and `status="partial"` when unmapped stages or truncation occur.
    - Protect `data/deveff.db` from accidental demo writes (`ALLOW_MOCK_WRITE=false` by default; `seed-mock` writes to isolated `data/deveff_mock.db`).
 6. **Dual Ledger and Coverage**:

@@ -15,12 +15,16 @@ import {
   usePatchDefectStatus,
   usePatchRequirement,
   useRequirementTimeline,
+  useRecordReworkTag,
   useVersions,
 } from '../api/hooks';
 import {
   DIFFICULTY_META,
   STAGE_LABELS,
   STAGE_ORDER,
+  REWORK_TAGS,
+  type ReworkTagCode,
+  type ReworkTagRecord,
   type DefectSeverity,
   type DefectStageFound,
   type DefectStatus,
@@ -30,6 +34,7 @@ import {
   type RequirementDetailResponse,
   type StageName,
 } from '../api/types';
+import { VersionReleaseNote } from './VersionReleaseNote';
 import { RequirementMirrorPanel } from './RequirementMirrorPanel';
 import { DifficultyBadge, StageBadge } from './StageBadge';
 
@@ -43,9 +48,7 @@ interface RequirementDrawerProps {
 const DIFFICULTY_TIERS: DifficultyTier[] = ['XS', 'S', 'M', 'L', 'XL'];
 
 const DEFECT_STAGE_LABELS: Record<DefectStageFound, string> = {
-  self_test: '开发自测',
-  cross_test: '交叉测试',
-  uat: 'UAT验收',
+  ...REWORK_TAGS,
   prod_7d: '线上 7 天内',
   prod_14d: '线上 14 天内',
   prod_30d: '线上 30 天内',
@@ -65,6 +68,7 @@ export function RequirementDrawer({
   onOpenQueue,
 }: RequirementDrawerProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const activeRequirement = useRef(requirementId);
   const titleId = useId();
   const { data, isLoading, isError, error } = useRequirementTimeline(requirementId);
 
@@ -81,26 +85,23 @@ export function RequirementDrawer({
 
   // Governance form state
   const [difficulty, setDifficulty] = useState<DifficultyTier | null>(null);
-  const [stage, setStage] = useState<StageName>('clarification');
+  const [stage, setStage] = useState<StageName>('new');
   const [ownerId, setOwnerId] = useState('');
   const [versionId, setVersionId] = useState('');
   const [codeReviewerId, setCodeReviewerId] = useState<string>('');
   const [crossTesterId, setCrossTesterId] = useState<string>('');
   const [plannedStart, setPlannedStart] = useState<string>('');
   const [plannedTest, setPlannedTest] = useState<string>('');
-  const [plannedRelease, setPlannedRelease] = useState<string>('');
   const [isBlocked, setIsBlocked] = useState<boolean>(false);
   const [blockerReason, setBlockerReason] = useState<string>('');
   const [blockerNextAction, setBlockerNextAction] = useState<string>('');
   const [blockerNextCheckDate, setBlockerNextCheckDate] = useState<string>('');
-  const [needsRegression, setNeedsRegression] = useState<boolean>(false);
-  const [regressionDone, setRegressionDone] = useState<boolean>(false);
   const [note, setNote] = useState<string>('');
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   // Defect form state (MUST reset completely whenever requirementId changes!)
-  const [defectStage, setDefectStage] = useState<DefectStageFound>('cross_test');
+  const [defectStage, setDefectStage] = useState<DefectStageFound>('uat_test');
   const [defectSeverity, setDefectSeverity] = useState<DefectSeverity>('P1');
   const [defectTitle, setDefectTitle] = useState<string>('');
   const [defectReporterId, setDefectReporterId] = useState<string>('');
@@ -108,16 +109,49 @@ export function RequirementDrawer({
   const [defectError, setDefectError] = useState<string | null>(null);
 
   const req = data?.requirement;
+  const tags = useRecordReworkTag();
+  const [tagNote, setTagNote] = useState('');
+  const [tagCode, setTagCode] = useState<ReworkTagCode>('cross_test');
+  const [tagStatus, setTagStatus] = useState('');
+  const selectedVersion = versions.data?.find((entry) => String(entry.id) === versionId);
+  const usesCurrentVersion = req && versionId === String(req.version_id ?? '');
+  const releaseCode = selectedVersion?.code ?? (usesCurrentVersion ? req.version_code : null);
+  const releaseDate = selectedVersion
+    ? selectedVersion.planned_release_date
+    : usesCurrentVersion ? req.planned_release_date : null;
+
+  const tagRecords = req?.rework_tag_records ?? [];
+  const latestByTag = new Map(tagRecords.map((record) => [record.tag, record]));
+  const saveTag = (undo?: ReworkTagRecord) => {
+    if (!req || req.id !== requirementId || tags.isPending || patchReq.isPending) return;
+    const rowVersion = req.row_version;
+    setTagStatus('');
+    tags.mutate(undo
+      ? { id: req.id, recordId: undo.id, rowVersion }
+      : { id: req.id, payload: { tag: tagCode, note: tagNote, expected_row_version: rowVersion } },
+    { onSuccess: (updated) => {
+      setBaseline((previous) => previous?.id === req.id && previous.row_version === rowVersion
+        ? { ...previous, row_version: updated.row_version } : previous);
+      if (activeRequirement.current === req.id) {
+        if (!undo) setTagNote('');
+        setTagStatus(undo ? '已撤销最新一条返工' : '已记录一次返工');
+      }
+    } });
+  };
 
   // Hard reset ALL form & defect drafts immediately whenever target requirementId switches
   useEffect(() => {
+    activeRequirement.current = requirementId;
     setHydratedReqId(null);
     setBaseline(undefined);
     setIsDirty(false);
     setNote('');
     setSaveMessage(null);
     setSaveError(null);
-    setDefectStage('cross_test');
+    setDefectStage('uat_test');
+    setTagCode('cross_test');
+    setTagNote('');
+    setTagStatus('');
     setDefectSeverity('P1');
     setDefectTitle('');
     setDefectReporterId('');
@@ -139,13 +173,10 @@ export function RequirementDrawer({
     setCrossTesterId(req.cross_tester_id ? String(req.cross_tester_id) : '');
     setPlannedStart(req.planned_start_date ?? '');
     setPlannedTest(req.planned_test_date ?? '');
-    setPlannedRelease(req.planned_release_date ?? '');
     setIsBlocked(Boolean(req.is_blocked));
     setBlockerReason(req.blocker_reason ?? '');
     setBlockerNextAction(req.blocker_next_action ?? '');
     setBlockerNextCheckDate(req.blocker_next_check_date ?? '');
-    setNeedsRegression(Boolean(req.needs_regression));
-    setRegressionDone(Boolean(req.regression_done));
     if (hydratedReqId !== req.id) {
       setDefectReporterId(req.cross_tester_id ? String(req.cross_tester_id) : '');
       setHydratedReqId(req.id);
@@ -253,11 +284,6 @@ export function RequirementDrawer({
       payload.planned_test_date = nextTest;
       hasChanges = true;
     }
-    const nextRelease = plannedRelease || null;
-    if (nextRelease !== (baseline.planned_release_date ?? null)) {
-      payload.planned_release_date = nextRelease;
-      hasChanges = true;
-    }
     if (isBlocked !== Boolean(baseline.is_blocked)) {
       payload.is_blocked = isBlocked;
       hasChanges = true;
@@ -278,14 +304,6 @@ export function RequirementDrawer({
         payload.blocker_next_check_date = nextCheck;
         hasChanges = true;
       }
-    }
-    if (needsRegression !== Boolean(baseline.needs_regression)) {
-      payload.needs_regression = needsRegression;
-      hasChanges = true;
-    }
-    if (regressionDone !== Boolean(baseline.regression_done)) {
-      payload.regression_done = regressionDone;
-      hasChanges = true;
     }
     if (note.trim()) {
       payload.note = note.trim();
@@ -575,7 +593,7 @@ export function RequirementDrawer({
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label className="block space-y-1 text-xs">
-                  <span className="font-medium text-slate-700">当前八阶段状态（人工留痕）</span>
+                  <span className="font-medium text-slate-700">当前阶段（人工留痕）</span>
                   <select
                     value={stage}
                     onChange={(e) => {
@@ -631,7 +649,7 @@ export function RequirementDrawer({
                 </label>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <label className="block space-y-1 text-xs">
                   <span className="font-medium text-slate-700">计划开始</span>
                   <input
@@ -656,21 +674,11 @@ export function RequirementDrawer({
                     className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
                   />
                 </label>
-                <label className="block space-y-1 text-xs">
-                  <span className="font-medium text-slate-700">计划上线</span>
-                  <input
-                    type="date"
-                    value={plannedRelease}
-                    onChange={(e) => {
-                      setPlannedRelease(e.target.value);
-                      markDirty();
-                    }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                  />
-                </label>
               </div>
 
-              {/* External Blocker & CR Regression Controls */}
+              <VersionReleaseNote code={releaseCode} date={releaseDate} />
+
+              {/* External blocker controls */}
               <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
                 <div className="flex flex-wrap items-center gap-4">
                   <label className="inline-flex items-center gap-1.5 font-medium text-slate-800">
@@ -685,32 +693,6 @@ export function RequirementDrawer({
                     />
                     <span>标记「外部阻塞」（下次复查日前暂停停滞告警）</span>
                   </label>
-                  <label className="inline-flex items-center gap-1.5 text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={needsRegression}
-                      onChange={(e) => {
-                        setNeedsRegression(e.target.checked);
-                        markDirty();
-                      }}
-                      className="rounded border-slate-300"
-                    />
-                    <span>评审修改需回归交叉测试</span>
-                  </label>
-                  {needsRegression && (
-                    <label className="inline-flex items-center gap-1.5 text-emerald-800">
-                      <input
-                        type="checkbox"
-                        checked={regressionDone}
-                        onChange={(e) => {
-                          setRegressionDone(e.target.checked);
-                          markDirty();
-                        }}
-                        className="rounded border-slate-300"
-                      />
-                      <span>回归已完成</span>
-                    </label>
-                  )}
                 </div>
 
                 {isBlocked && (
@@ -778,7 +760,7 @@ export function RequirementDrawer({
                 </span>
                 <button
                   type="submit"
-                  disabled={patchReq.isPending}
+                  disabled={patchReq.isPending || tags.isPending}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
                 >
                   <Save className="h-3.5 w-3.5" aria-hidden="true" />
@@ -787,13 +769,69 @@ export function RequirementDrawer({
               </div>
             </form>
 
-            {/* Section 3: Eight-Stage Durations & Append-Only Timeline */}
+            <section aria-label="返工标签（快捷记录）" className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+              <h2 className="font-semibold text-slate-900">返工标签（快捷记录）</h2>
+              <div className="flex flex-wrap gap-1.5">
+                {(Object.keys(REWORK_TAGS) as ReworkTagCode[]).map((tag) => (
+                  <button
+                    type="button" key={tag} aria-pressed={tagCode === tag}
+                    onClick={() => setTagCode(tag)}
+                    className={`rounded-md border px-2 py-1.5 ${tagCode === tag
+                      ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-700'}`}
+                  >
+                    {REWORK_TAGS[tag]} ×{req?.rework_tag_counts?.[tag] ?? 0}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  aria-label="返工备注（选填）" placeholder="返工备注（选填）" maxLength={280}
+                  value={tagNote} onChange={(event) => setTagNote(event.target.value)}
+                  className="min-w-32 grow rounded-md border border-slate-300 bg-white px-2 py-1.5"
+                />
+                <button
+                  type="button" disabled={tags.isPending || patchReq.isPending}
+                  onClick={() => saveTag()}
+                  className="rounded-md bg-slate-900 px-2.5 py-1.5 font-medium text-white disabled:opacity-50"
+                >
+                  + 记一次返工
+                </button>
+              </div>
+              {tags.error && tags.variables?.id === requirementId
+                && <p role="alert" className="text-rose-700">{tags.error.message}</p>}
+              {tagStatus && <p role="status" className="text-emerald-800">{tagStatus}</p>}
+              {tagRecords.length > 0 && (
+                <ul className="max-h-44 space-y-1 overflow-y-auto">
+                  {[...tagRecords].reverse().map((record) => (
+                    <li key={record.id} className="flex flex-wrap items-center gap-x-2 border-t border-slate-200 py-1.5">
+                      <span className="font-medium">{REWORK_TAGS[record.tag]}</span>
+                      <time dateTime={record.recorded_at}>
+                        {new Date(record.recorded_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
+                      </time>
+                      {record.note && <span className="min-w-0 break-words text-slate-600">{record.note}</span>}
+                      {latestByTag.get(record.tag)?.id === record.id && (
+                        <button
+                          type="button" disabled={tags.isPending || patchReq.isPending}
+                          aria-label={`撤销最新一次${REWORK_TAGS[record.tag]}返工`}
+                          onClick={() => saveTag(record)}
+                          className="ml-auto px-1 text-slate-700 underline disabled:opacity-50"
+                        >
+                          −1 撤销
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {/* Stage durations and append-only timeline */}
             <section className="space-y-3 border-t border-slate-200 pt-4">
               <h2 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
-                八阶段停留耗时与流转时间线（Append-Only）
+                六阶段停留耗时与流转时间线（Append-Only）
               </h2>
 
-              <div className="grid grid-cols-4 gap-1.5 text-center tabular-nums">
+              <div className="grid grid-cols-3 gap-1.5 text-center tabular-nums">
                 {STAGE_ORDER.map((s) => (
                   <div
                     key={s}
@@ -816,30 +854,21 @@ export function RequirementDrawer({
               <ol className="space-y-2 border-l-2 border-slate-200 pl-3.5">
                 {data.events.map((ev) => {
                   const isReopen = ev.event_type === 'reopen';
-                  const isRegression = ev.event_type === 'regression';
                   return (
                     <li key={ev.id} className="relative text-xs">
                       <span
                         aria-hidden="true"
                         className={`absolute -left-[19px] top-1.5 h-2.5 w-2.5 rounded-full ring-2 ring-white ${
-                          isReopen
-                            ? 'bg-rose-500'
-                            : isRegression
-                              ? 'bg-fuchsia-500'
-                              : 'bg-slate-400'
+                          isReopen ? 'bg-rose-500' : 'bg-slate-400'
                         }`}
                       />
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
                           className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                            isReopen
-                              ? 'bg-rose-100 text-rose-800'
-                              : isRegression
-                                ? 'bg-fuchsia-100 text-fuchsia-800'
-                                : 'bg-slate-100 text-slate-700'
+                            isReopen ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-700'
                           }`}
                         >
-                          {isReopen ? '打回返工' : isRegression ? '回归验证' : ev.event_type}
+                          {isReopen ? '打回返工' : ev.event_type}
                         </span>
                         <span className="font-medium text-slate-800">
                           {ev.from_stage

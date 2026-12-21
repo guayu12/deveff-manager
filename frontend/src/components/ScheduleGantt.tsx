@@ -114,6 +114,9 @@ export function ScheduleGantt({
               排期窗口：{schedule.window_start} ~ {schedule.window_end}
             </span>
           </div>
+          <p className="w-full text-xs text-slate-600">
+            研发占用周期：计划开始 → 计划提测（进入 UAT测试 / UAT验收后自动释放开发人力）
+          </p>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {schedule.versions.map((ver) => {
@@ -219,6 +222,11 @@ export function ScheduleGantt({
                         待排期 {row.unscheduled_items.length} 项
                       </span>
                     )}
+                    {(row.released_to_uat_count ?? 0) > 0 && (
+                      <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[10px] text-teal-800">
+                        UAT/验收已释放 {row.released_to_uat_count} 项
+                      </span>
+                    )}
                   </div>
 
                   {/* Timeline Track + Explicit Unscheduled Area */}
@@ -264,7 +272,7 @@ export function ScheduleGantt({
                                 <button
                                   type="button"
                                   onClick={() => onSelectRequirement(bar.requirement_id)}
-                                  title={`${bar.external_id} ${bar.title} (${bar.version_code ?? '未分配'} · ${STAGE_LABELS[bar.current_stage]} · ${bar.start_date} ~ ${bar.end_date}${bar.is_date_inherited ? ' · 截止日继承自版本' : ''})`}
+                                  title={`${bar.external_id} ${bar.title} (${bar.version_code ?? '未分配'} · ${STAGE_LABELS[bar.current_stage]} · 开始 ${bar.start_date} ~ ${bar.is_date_inherited ? '研发截止' : '提测'} ${bar.end_date}${bar.is_date_inherited ? ' · 截止日继承自版本封板日' : ''}${bar.release_date ? ` · 版本上线：${bar.release_date}` : ''})`}
                                   style={{
                                     left: `${geom.leftPct}%`,
                                     width: `${geom.widthPct}%`,

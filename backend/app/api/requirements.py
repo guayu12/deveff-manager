@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from typing import Literal, cast
+from datetime import datetime
+from typing import Annotated, Literal, cast
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -13,9 +15,11 @@ from app.core.constants import (
     DefectStageFound,
     DefectStatus,
     DifficultyTier,
+    ReworkTagEntry,
     StageName,
 )
 from app.core.database import begin_immediate_if_sqlite, get_db
+from app.core.security import verify_local_mutation_origin
 from app.core.time_utils import ensure_utc, utcnow
 from app.models import (
     Defect,
@@ -37,6 +41,8 @@ from app.schemas import (
     RequirementDetailResponse,
     RequirementPatchRequest,
     RequirementTimelineResponse,
+    ReworkTagCreate,
+    ReworkTagRecord,
     StageEventResponse,
 )
 from app.services.mirror_merge_service import (
@@ -61,6 +67,7 @@ from app.services.stage_diff_service import (
     InvalidPlanDates,
     InvalidStageTimeline,
     apply_stage_transition,
+    describe_plan_date_order_issue,
     validate_plan_dates,
 )
 from app.services.uat_support_service import to_uat_support_response
@@ -118,6 +125,9 @@ def _to_requirement_detail(req: Requirement, db: Session) -> RequirementDetailRe
             raw_stage=mirror.raw_stage, mapped_stage=cast(StageName | None, mirror.mapped_stage),
             owner_name=mirror.owner_name, version_code=mirror.version_code,
             last_synced_at=mirror.last_synced_at, has_pending_conflict=has_conflict,
+            plan_date_warning=describe_plan_date_order_issue(
+                mirror.planned_start_date, mirror.planned_test_date,
+            ),
         )
     return RequirementDetailResponse(
         source_kind=cast(Literal["linked_shenbing", "local_only"], req.source_kind),
@@ -143,10 +153,11 @@ def _to_requirement_detail(req: Requirement, db: Session) -> RequirementDetailRe
         cross_tester_name=req.cross_tester.name if req.cross_tester else None,
         planned_start_date=req.planned_start_date,
         planned_test_date=req.planned_test_date,
-        planned_release_date=req.planned_release_date,
+        planned_release_date=req.version_planned_release_date,
+        rework_tag_counts=req.rework_tag_counts,
+        rework_tag_records=[ReworkTagRecord.model_validate(row) for row in req.rework_tags_json],
         initial_planned_start_date=req.initial_planned_start_date,
         initial_planned_test_date=req.initial_planned_test_date,
-        initial_planned_release_date=req.initial_planned_release_date,
         actual_release_date=req.actual_release_date,
         local_schedule_override=req.local_schedule_override,
         difficulty=cast(DifficultyTier, req.difficulty) if req.difficulty is not None else None,
@@ -157,8 +168,6 @@ def _to_requirement_detail(req: Requirement, db: Session) -> RequirementDetailRe
         blocker_reason=req.blocker_reason,
         blocker_next_action=req.blocker_next_action,
         blocker_next_check_date=req.blocker_next_check_date,
-        needs_regression=req.needs_regression,
-        regression_done=req.regression_done,
         reopen_count=req.reopen_count,
         repeat_reopen_review=has_recent_repeat_reopen(req.stage_events, as_of=now),
         row_version=req.row_version,
@@ -386,16 +395,9 @@ def patch_requirement(
             if "planned_test_date" in fields_set
             else req.planned_test_date
         )
-        eff_rel = (
-            payload.planned_release_date
-            if "planned_release_date" in fields_set
-            else req.planned_release_date
-        )
-        if fields_set.intersection(
-            {"planned_start_date", "planned_test_date", "planned_release_date"}
-        ):
+        if fields_set.intersection({"planned_start_date", "planned_test_date"}):
             try:
-                validate_plan_dates(eff_start, eff_test, eff_rel)
+                validate_plan_dates(eff_start, eff_test)
             except InvalidPlanDates as exc:
                 raise HTTPException(422, str(exc)) from exc
 
@@ -408,14 +410,6 @@ def patch_requirement(
             req.planned_test_date = payload.planned_test_date
             if req.initial_planned_test_date is None and payload.planned_test_date is not None:
                 req.initial_planned_test_date = payload.planned_test_date
-            req.local_schedule_override = True
-        if "planned_release_date" in fields_set:
-            req.planned_release_date = payload.planned_release_date
-            if (
-                req.initial_planned_release_date is None
-                and payload.planned_release_date is not None
-            ):
-                req.initial_planned_release_date = payload.planned_release_date
             req.local_schedule_override = True
         if "actual_release_date" in fields_set:
             req.actual_release_date = payload.actual_release_date
@@ -435,12 +429,6 @@ def patch_requirement(
             )
         if "blocker_next_check_date" in fields_set:
             req.blocker_next_check_date = payload.blocker_next_check_date
-
-        # Regression verification governance (code_review_fix)
-        if "needs_regression" in fields_set and payload.needs_regression is not None:
-            req.needs_regression = payload.needs_regression
-        if "regression_done" in fields_set and payload.regression_done is not None:
-            req.regression_done = payload.regression_done
 
         stage_changed = False
         if payload.current_stage is not None and payload.current_stage != req.current_stage:
@@ -472,6 +460,71 @@ def patch_requirement(
     # populate_existing=True prevents stale owner_name/code_reviewer_name after commit (P1-17)
     refreshed = _load_requirement_or_404(db, requirement_id, populate_existing=True)
     return _to_requirement_detail(refreshed, db)
+
+
+def _lock_rework_requirement(
+    db: Session, requirement_id: int, expected_row_version: int | None,
+) -> Requirement:
+    req = db.scalar(
+        select(Requirement).where(Requirement.id == requirement_id).with_for_update()
+    )
+    if req is None:
+        raise HTTPException(404, "需求不存在。")
+    if expected_row_version is not None and req.row_version != expected_row_version:
+        raise HTTPException(409, "需求已变化，请刷新后再记录返工。")
+    return req
+
+
+def _save_rework_tags(
+    db: Session, req: Requirement, records: list[ReworkTagEntry], now: datetime,
+) -> RequirementDetailResponse:
+    req.rework_tags_json = records
+    req.row_version += 1
+    req.updated_at = now
+    db.commit()
+    return _to_requirement_detail(req, db)
+
+
+@router.post(
+    "/{requirement_id}/rework-tags", status_code=201,
+    dependencies=[Depends(verify_local_mutation_origin)],
+)
+def add_rework_tag(
+    requirement_id: int, payload: ReworkTagCreate, db: Session = Depends(get_db),
+) -> RequirementDetailResponse:
+    with begin_immediate_if_sqlite(db):
+        req = _lock_rework_requirement(db, requirement_id, payload.expected_row_version)
+        now = utcnow()
+        entry: ReworkTagEntry = {
+            "id": uuid4().hex,
+            "tag": payload.tag,
+            "recorded_at": now.isoformat(),
+            "note": payload.note.strip(),
+        }
+        return _save_rework_tags(db, req, [*req.rework_tags_json, entry], now)
+
+
+@router.delete(
+    "/{requirement_id}/rework-tags/{tag_record_id}",
+    dependencies=[Depends(verify_local_mutation_origin)],
+)
+def undo_rework_tag(
+    requirement_id: int, tag_record_id: str,
+    expected_row_version: Annotated[int | None, Query(ge=1)] = None,
+    db: Session = Depends(get_db),
+) -> RequirementDetailResponse:
+    with begin_immediate_if_sqlite(db):
+        req = _lock_rework_requirement(db, requirement_id, expected_row_version)
+        records = req.rework_tags_json
+        selected = next((record for record in records if record["id"] == tag_record_id), None)
+        if selected is None:
+            raise HTTPException(404, "返工记录不存在。")
+        latest = next(record for record in reversed(records) if record["tag"] == selected["tag"])
+        if latest["id"] != tag_record_id:
+            raise HTTPException(409, "只能撤销该类最新一次返工。")
+        return _save_rework_tags(
+            db, req, [record for record in records if record["id"] != tag_record_id], utcnow(),
+        )
 
 
 @router.get("/{requirement_id}/timeline", response_model=RequirementTimelineResponse)

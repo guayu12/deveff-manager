@@ -10,7 +10,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.redaction import sanitize_url
 from app.models import SyncRun
-from app.schemas import SyncRunResponse, SyncStatusResponse, SyncTriggerRequest
+from app.schemas import SelectorInfo, SyncRunResponse, SyncStatusResponse, SyncTriggerRequest
 
 router = APIRouter(prefix="/sync", tags=["sync"])
 
@@ -32,7 +32,7 @@ async def trigger_sync(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     response = SyncRunResponse.model_validate(run)
     if req.mode == "playwright_mcp":
-        response.selector = describe_selectors(get_settings())
+        response.selector = SelectorInfo.model_validate(describe_selectors(get_settings()))
     return response
 
 
@@ -47,7 +47,7 @@ def get_sync_status(db: Session = Depends(get_db)) -> SyncStatusResponse:
     auth_message = latest.error_message if auth_required and latest else None
 
     return SyncStatusResponse(
-        selector=describe_selectors(settings),
+        selector=SelectorInfo.model_validate(describe_selectors(settings)),
         latest_run=SyncRunResponse.model_validate(latest) if latest else None,
         recent_runs=[SyncRunResponse.model_validate(r) for r in recent],
         auth_required=auth_required,

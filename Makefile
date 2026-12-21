@@ -21,7 +21,7 @@ help:
 	@echo "  make package-windows-delta  Build the Windows code-only overlay ZIP"
 	@echo "  make serve-prebuilt   Run single-process FastAPI using prebuilt frontend/dist"
 	@echo "  make migrate          Apply Alembic migrations to data/deveff.db"
-	@echo "  make seed-mock        Seed isolated demo DB (data/deveff_mock.db) with 8-stage + UAT mock data"
+	@echo "  make seed-mock        Seed isolated demo DB (data/deveff_mock.db) with 6-stage + UAT mock data"
 	@echo "  make backup-db        Create WAL-consistent SQLite backup into data/backups/"
 	@echo "  make browser-login    Verify daily Chrome extension / intranet SSO session"
 	@echo "  make sync-shenbing    Run real Shenbing sync via @playwright/mcp"

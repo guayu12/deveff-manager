@@ -15,7 +15,7 @@ const mirror: MirrorItem = {
   owner_name: null, owner_account: null, version_code: 'v3', version_name: null, version_status: null,
   code_reviewer_account: null, code_reviewer_name: null, cross_tester_account: null, cross_tester_name: null,
   priority: null, estimation: null, due_date: null, planned_start_date: null, planned_test_date: null,
-  planned_release_date: null, is_completed_or_archived: false, source_url: null,
+  is_completed_or_archived: false, source_url: null,
   sync_state: 'active', is_ignored: false,
 };
 
@@ -32,7 +32,7 @@ it('sends the checked mirror fields with the displayed conflict signature', asyn
     id: 8, candidate_type: 'field_conflict', requirement_id: 21, status: 'pending',
     mirror, decision_token: 'snapshot', expected_local_row_version: 2, resolved_at: null, resolved_note: '',
     diff_json: [
-      { field: 'current_stage', label: '阶段', local_value: 'self_test', mirror_value: 'uat_test',
+      { field: 'current_stage', label: '阶段', local_value: 'development', mirror_value: 'uat_test',
         raw_mirror_value: 'UAT测试中', activity_occurred_at: '2026-12-17T08:00:00Z', local_schedule_override: false },
       { field: 'version_code', label: '版本', local_value: 'v2', mirror_value: 'v3',
         raw_mirror_value: null, activity_occurred_at: null, local_schedule_override: false },
@@ -44,7 +44,7 @@ it('sends the checked mirror fields with the displayed conflict signature', asyn
   });
   const resolve = vi.spyOn(api, 'resolveMerge').mockResolvedValue({ ...row, status: 'applied' });
   show(<MergeQueueModal onClose={() => {}} />);
-  expect(await screen.findByText('开发自测')).toBeVisible();
+  expect(await screen.findByText('研发中')).toBeVisible();
   fireEvent.click(screen.getByRole('checkbox', { name: '版本' }));
   fireEvent.click(screen.getByRole('button', { name: '采用神兵' }));
   await waitFor(() => expect(resolve).toHaveBeenCalledWith(8, {
@@ -65,11 +65,11 @@ it('creates a local requirement with nullable difficulty and opens its new id', 
   await screen.findByRole('option', { name: 'v3 · 新版' });
   fireEvent.change(screen.getByLabelText('任务标题'), { target: { value: '校验到期提醒' } });
   fireEvent.change(screen.getByLabelText('所属版本'), { target: { value: '7' } });
-  fireEvent.change(screen.getByLabelText('初始阶段'), { target: { value: 'self_test' } });
+  fireEvent.change(screen.getByLabelText('初始阶段'), { target: { value: 'development' } });
   fireEvent.click(screen.getByRole('button', { name: '创建本地任务' }));
   await waitFor(() => expect(onCreated).toHaveBeenCalledWith(21));
   expect(create.mock.calls[0][0]).toMatchObject({
-    title: '校验到期提醒', version_id: 7, current_stage: 'self_test', difficulty: null,
+    title: '校验到期提醒', version_id: 7, current_stage: 'development', difficulty: null,
   });
 });
 
@@ -77,7 +77,7 @@ it('links a local requirement using the selected source and current local versio
   vi.spyOn(api, 'getUnlinkedMirrors').mockResolvedValue([mirror]);
   const link = vi.spyOn(api, 'linkShenbing').mockResolvedValue({ id: 21 } as RequirementDetailResponse);
   show(<RequirementMirrorPanel requirement={{
-    id: 21, row_version: 3, source_kind: 'local_only', current_stage: 'self_test', mirror_summary: null,
+    id: 21, row_version: 3, source_kind: 'local_only', current_stage: 'development', mirror_summary: null,
   }} />);
   fireEvent.click(screen.getByRole('button', { name: '关联神兵需求' }));
   await screen.findByRole('option', { name: '#9006 · 同步样本' });
@@ -94,7 +94,7 @@ it('refreshes a 409 decision and resets selections while leaving manual schedule
     mirror, decision_token: 'old', expected_local_row_version: 2,
     resolved_at: null, resolved_note: '',
     diff_json: [
-      { field: 'current_stage', label: '阶段', local_value: 'self_test', mirror_value: 'uat_test',
+      { field: 'current_stage', label: '阶段', local_value: 'development', mirror_value: 'uat_test',
         raw_mirror_value: 'UAT测试中', activity_occurred_at: null, local_schedule_override: false },
       { field: 'planned_test_date', label: '计划提测', local_value: '2026-12-17', mirror_value: '2026-12-18',
         raw_mirror_value: null, activity_occurred_at: null, local_schedule_override: true },
@@ -178,6 +178,22 @@ it('sends all three completed-item selection states without collapsing explicit 
   ]);
 });
 
+it('disables bulk selection for a candidate with conflicting terminal evidence', async () => {
+  const row: MergeCandidate = {
+    id: 8, candidate_type: 'new_item', status: 'pending', requirement_id: null,
+    mirror: { ...mirror, raw_stage: '未完成', mapped_stage: null },
+    needs_manual_stage: true, diff_json: [], expected_local_row_version: null,
+    decision_token: 'snapshot', resolved_at: null, resolved_note: '',
+  };
+  vi.spyOn(api, 'getMergeQueue').mockResolvedValue({
+    items: [row], local_requirements: [], pending_total: 1, pending_new: 1,
+    pending_conflict: 0, pending_missing: 0,
+  });
+  show(<MergeQueueModal onClose={() => {}} />);
+  expect(await screen.findByRole('checkbox', { name: '选择 #9006' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '批量导入选中项（0）' })).toBeDisabled();
+});
+
 it('shows historic candidates in a collapsed group and limits a batch to selected rows', async () => {
   const items: MergeCandidate[] = Array.from({ length: 383 }, (_, i) => ({
     id: i + 1, candidate_type: 'new_item', status: 'pending', requirement_id: null,
@@ -189,7 +205,9 @@ it('shows historic candidates in a collapsed group and limits a batch to selecte
     items, local_requirements: [], pending_total: 383, pending_new: 383,
     pending_conflict: 0, pending_missing: 0,
   });
-  const batch = vi.spyOn(api, 'resolveMergeBatch').mockResolvedValue({ resolved_count: 1 });
+  const batch = vi.spyOn(api, 'resolveMergeBatch').mockResolvedValue({
+    resolved_count: 1, plan_dates_skipped_items: [],
+  });
   show(<MergeQueueModal onClose={() => {}} />);
   const history = await screen.findByText('历史已完成 / 搁置池（363）');
   expect(history.closest('details')?.open).toBe(false);
@@ -216,7 +234,9 @@ it('drops a checked import when its owner and decision token change on refresh',
   vi.spyOn(api, 'getMergeQueue').mockResolvedValueOnce(queue).mockResolvedValue({
     ...queue, items: [{ ...row, mirror: { ...mirror, owner_name: '负责人 B' }, decision_token: 'unreviewed-b' }],
   });
-  const submit = vi.spyOn(api, 'resolveMergeBatch').mockResolvedValue({ resolved_count: 1 });
+  const submit = vi.spyOn(api, 'resolveMergeBatch').mockResolvedValue({
+    resolved_count: 1, plan_dates_skipped_items: [],
+  });
   const client = new QueryClient();
   render(<QueryClientProvider client={client}><MergeQueueModal onClose={() => {}} /></QueryClientProvider>);
   const checkbox = await screen.findByRole('checkbox', { name: '选择 #9006' });
@@ -228,4 +248,91 @@ it('drops a checked import when its owner and decision token change on refresh',
   expect(screen.getByText('部分已选条目内容已更新，请核对后重新勾选')).toBeVisible();
   expect(screen.getByRole('button', { name: '批量导入选中项（0）' })).toBeDisabled();
   expect(submit).not.toHaveBeenCalled();
+});
+
+it.each([
+  [true, '按配置（当前：包含已完成）'],
+  [false, '按配置（当前：仅未完成）'],
+  [null, '按配置（默认：仅未完成）'],
+] as const)('shows the configured completed range for %s', (include_completed, label) => {
+  render(<SyncStatusBar isLoading={false} isSyncing={false} syncError={null}
+    onOpenQueue={() => {}} onTriggerSync={() => {}} syncStatus={{
+      latest_run: null, recent_runs: [], auth_required: false, auth_message: null,
+      mcp_mode: 'extension', shenbing_list_url: '', allow_mock_write: false,
+      selector: { file: 'example.yaml', strategy: 'api_fetch', project_id: null, include_completed },
+    }} />);
+  expect(screen.getByRole('option', { name: label })).toBeVisible();
+  expect(screen.getByLabelText('完成项范围')).toHaveAttribute(
+    'title', '默认值来自 example.yaml 的 api_fetch.include_completed',
+  );
+});
+
+it.each(['single', 'batch'])('keeps a dismissible warning after a %s import', async (mode) => {
+  const warning = '计划开始 2026-12-22 晚于 计划提测 2026-12-19';
+  const row: MergeCandidate = {
+    id: 55, candidate_type: 'new_item', status: 'pending', requirement_id: null,
+    mirror: {
+      ...mirror, planned_start_date: '2026-12-22', planned_test_date: '2026-12-19',
+      plan_date_warning: warning,
+    },
+    diff_json: [], expected_local_row_version: null, decision_token: 'reviewed',
+    resolved_at: null, resolved_note: '',
+  };
+  const queue = {
+    items: [row], pending_total: 1, pending_new: 1, pending_conflict: 0, pending_missing: 0,
+    local_requirements: [],
+  };
+  vi.spyOn(api, 'getMergeQueue').mockResolvedValueOnce(queue).mockResolvedValue({
+    ...queue, items: [], pending_total: 0, pending_new: 0,
+  });
+  vi.spyOn(api, 'resolveMerge').mockResolvedValue({
+    ...row, status: 'applied', plan_date_skipped_warning: warning,
+  });
+  vi.spyOn(api, 'resolveMergeBatch').mockResolvedValue({
+    resolved_count: 1,
+    plan_dates_skipped_items: [{ candidate_id: row.id, external_id: mirror.external_id,
+      title: mirror.title, warning }],
+  });
+  show(<MergeQueueModal onClose={() => {}} />);
+  expect(await screen.findByText('计划提测')).toBeVisible();
+  expect(screen.queryByText('计划上线')).not.toBeInTheDocument();
+  expect(screen.getByText(/导入时将跳过异常计划日期/)).toBeVisible();
+  if (mode === 'batch') {
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 #9006' }));
+    fireEvent.click(screen.getByRole('button', { name: '批量导入选中项（1）' }));
+  } else {
+    fireEvent.click(screen.getByRole('button', { name: '导入为本地需求' }));
+  }
+  expect(await screen.findByText(`#9006（同步样本）：${warning}`)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
+  expect(screen.queryByText(/以下需求已导入/)).not.toBeInTheDocument();
+});
+
+it('formats application failures using the visible card number and title', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+    detail: {
+      message: '日期异常', candidate_id: 55,
+      offending_items: [{ candidate_id: 55, external_id: '#9006', title: '同步样本', reason: '提测晚于上线' }],
+    },
+  }), { status: 422, headers: { 'Content-Type': 'application/json' } }));
+  await expect(api.resolveMerge(55, {
+    action: 'apply_mirror', decision_token: 'reviewed', expected_local_row_version: 1,
+  })).rejects.toThrow('#9006（同步样本）：提测晚于上线');
+});
+
+it('renders batch validation errors only for the offending card and any batch-wide error', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+    detail: {
+      message: '请求参数无效。action: 无效操作',
+      general_errors: ['action: 无效操作'],
+      offending_items: [{ candidate_id: 8, external_id: '#9006', title: '同步样本', reason: '令牌长度错误' }],
+    },
+  }), { status: 422, headers: { 'Content-Type': 'application/json' } }));
+  await expect(api.resolveMergeBatch({
+    action: 'import_as_new', candidate_ids: [8, 9],
+    expected_decisions: {
+      8: { decision_token: 'invalid', expected_local_row_version: null },
+      9: { decision_token: 'valid', expected_local_row_version: null },
+    },
+  })).rejects.toThrow(/^请求参数无效。action: 无效操作；#9006（同步样本）：令牌长度错误$/);
 });

@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import cast
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.constants import (
+    DEV_CAPACITY_RELEASED_STAGES,
     UNRELEASED_VERSION_STATUSES,
     DifficultyTier,
     StageName,
@@ -81,22 +82,30 @@ def build_workbench_schedule(
         .outerjoin(Version, Requirement.version_id == Version.id)
         .where(
             Requirement.is_archived.is_(False),
-            Requirement.current_stage != "prd_release",
+            Requirement.current_stage != "completed",
             (Requirement.version_id.is_(None))
             | (
                 Version.status.in_(UNRELEASED_VERSION_STATUSES)
                 & (Version.version_kind != "closed_backlog")
             ),
         )
-        .options(
-            selectinload(Requirement.version),
-            selectinload(Requirement.stage_events),
-        )
-        .order_by(Requirement.planned_start_date.asc(), Requirement.external_id.asc())
     )
     if version_id is not None:
         req_query = req_query.where(Requirement.version_id == version_id)
-    requirements = list(db.scalars(req_query))
+    requirements = db.scalars(
+        req_query.where(Requirement.current_stage.not_in(DEV_CAPACITY_RELEASED_STAGES))
+        .options(selectinload(Requirement.version), selectinload(Requirement.stage_events))
+        .order_by(Requirement.planned_start_date.asc(), Requirement.external_id.asc())
+    )
+    released_query = (
+        req_query.with_only_columns(Requirement.owner_id, func.count())
+        .where(
+            Requirement.current_stage.in_(DEV_CAPACITY_RELEASED_STAGES),
+            Requirement.version_id.is_not(None),
+        )
+        .group_by(Requirement.owner_id)
+    )
+    released_by_owner = {owner_id: count for owner_id, count in db.execute(released_query)}
 
     reqs_by_owner: dict[int, list[Requirement]] = {dev.id: [] for dev in developers}
     for req in requirements:
@@ -106,15 +115,16 @@ def build_workbench_schedule(
     rows: list[DeveloperScheduleRow] = []
     for dev in developers:
         dev_reqs = reqs_by_owner.get(dev.id, [])
+        released_to_uat_count = released_by_owner.get(dev.id, 0)
         raw_bars: list[ScheduleBarItem] = []
         unscheduled: list[UnscheduledRequirementItem] = []
 
         for req in dev_reqs:
             # NEVER fabricate fake 7-day bars for undated requirements!
             bar_start = req.planned_start_date
-            inherited_end = req.version.planned_release_date if req.version else None
-            bar_end = req.planned_release_date or inherited_end
-            is_inherited = req.planned_release_date is None and inherited_end is not None
+            inherited_end = req.version.planned_freeze_date if req.version else None
+            bar_end = req.planned_test_date or inherited_end
+            is_inherited = req.planned_test_date is None and inherited_end is not None
 
             if bar_start is None or bar_end is None:
                 unscheduled.append(
@@ -128,7 +138,7 @@ def build_workbench_schedule(
                         difficulty=cast(DifficultyTier, req.difficulty)
                         if req.difficulty is not None
                         else None,
-                        reason="缺少计划开始日期" if bar_start is None else "缺少计划上线日期",
+                        reason="缺少计划开始日期" if bar_start is None else "缺少计划提测日期",
                     )
                 )
                 continue
@@ -145,7 +155,7 @@ def build_workbench_schedule(
                         difficulty=cast(DifficultyTier, req.difficulty)
                         if req.difficulty is not None
                         else None,
-                        reason="排期异常（计划上线早于开始日期）",
+                        reason="排期异常（计划提测早于开始日期）",
                     )
                 )
                 continue
@@ -179,6 +189,7 @@ def build_workbench_schedule(
                     start_date=bar_start,
                     test_date=req.planned_test_date,
                     end_date=bar_end,
+                    release_date=req.version_planned_release_date,
                     is_date_inherited=is_inherited,
                     has_overlap_conflict=False,
                 )
@@ -202,20 +213,21 @@ def build_workbench_schedule(
                     pair = " × ".join(sorted([a.version_code or "", b.version_code or ""]))
                     conflict_pairs_set.add(pair)
 
-        if version_id is not None and not raw_bars and not unscheduled:
+        if version_id is not None and not (raw_bars or unscheduled or released_to_uat_count):
             continue
 
         spanning_versions = len(
             {
                 r.version_id
                 for r in dev_reqs
-                if r.version_id is not None and r.current_stage != "prd_release"
+                if r.version_id is not None
             }
         )
         rows.append(
             DeveloperScheduleRow(
                 developer=DeveloperBrief.model_validate(dev),
                 spanning_version_count=spanning_versions,
+                released_to_uat_count=released_to_uat_count,
                 has_parallel_version_conflict=bool(conflict_pairs_set),
                 conflict_pairs=sorted(conflict_pairs_set),
                 bars=raw_bars,

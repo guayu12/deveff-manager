@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.constants import (
     ACTIVE_EXECUTION_STAGES,
     CROSS_VERSION_WARNING_THRESHOLD,
+    DEV_CAPACITY_RELEASED_STAGES,
     HIGH_SEVERITY_DEFECTS,
     MAX_PARALLEL_UNRELEASED_VERSIONS,
     OPEN_DEFECT_STATUSES,
@@ -28,6 +29,7 @@ from app.models import Defect, Deployment, Requirement, UatSupportItem, UserIden
 from app.schemas import (
     DeveloperBrief,
     DeveloperWorkloadCard,
+    ReworkTagRecord,
     VersionBrief,
     VersionHealthSummary,
     WorkbenchSummaryResponse,
@@ -55,7 +57,7 @@ def evaluate_overload(
     """Evaluate non-redundant hands-on WIP, cross-version context-switch, and collab load.
 
     Returns `(is_overloaded, overload_reason, context_switch_warning)`:
-    - Hands-on WIP counts ONLY active execution stages (dev / self_test / code_review_fix).
+    - Hands-on WIP counts ONLY active execution stages (development).
     - Cross-version warning fires independently whenever spanning >= 3 unreleased versions.
     - Heavy collaboration/UAT support (>= 8h UAT support, or WIP >= 2 with >= 3 collab tasks)
       is surfaced explicitly so senior reviewers/UAT supporters aren't misread as "idle".
@@ -137,16 +139,14 @@ def build_workbench_summary(
                 xl_warning_count += 1
 
         total_reqs = len(active_ver_reqs)
-        uat_passed_count = stage_counts.get("prd_release", 0)
+        uat_passed_count = stage_counts["completed"]
         stage_progress = {
-            "clarification": 0.08,
-            "development": 0.25,
-            "self_test": 0.42,
-            "cross_test": 0.58,
-            "code_review": 0.72,
-            "code_review_fix": 0.80,
-            "uat_test": 0.90,
-            "prd_release": 1.0,
+            "new": 0.05,
+            "tech_review": 0.18,
+            "development": 0.42,
+            "uat_test": 0.72,
+            "uat_acceptance": 0.88,
+            "completed": 1.0,
         }
         completion_pct = (
             round(
@@ -339,26 +339,40 @@ def build_workbench_workload(
     )
 
     reqs_by_owner: dict[int, list[Requirement]] = {dev.id: [] for dev in developers}
-    # Active collaboration counts ONLY reflect requirements CURRENTLY in review / cross-test!
+    # Assigned reviews and cross-tests consume collaboration capacity during development.
     code_review_counts: dict[int, int] = {dev.id: 0 for dev in developers}
     cross_test_counts: dict[int, int] = {dev.id: 0 for dev in developers}
+    visible_reviews = code_review_counts.copy()
+    visible_cross_tests = cross_test_counts.copy()
     uat_by_assignee_all: dict[int, list[UatSupportItem]] = {dev.id: [] for dev in developers}
     uat_by_assignee_filtered: dict[int, list[UatSupportItem]] = {dev.id: [] for dev in developers}
 
     for req in active_requirements:
         if req.owner_id in reqs_by_owner:
             reqs_by_owner[req.owner_id].append(req)
-        if req.current_stage == "code_review" and req.code_reviewer_id in code_review_counts:
+        if req.current_stage != "development":
+            continue
+        in_scope = (version_id is None or req.version_id == version_id) and (
+            stage is None or req.current_stage == stage
+        )
+        if req.code_reviewer_id in code_review_counts:
             code_review_counts[req.code_reviewer_id] += 1
-        if req.current_stage == "cross_test" and req.cross_tester_id in cross_test_counts:
+            visible_reviews[req.code_reviewer_id] += int(in_scope)
+        if req.cross_tester_id in cross_test_counts:
             cross_test_counts[req.cross_tester_id] += 1
+            visible_cross_tests[req.cross_tester_id] += int(in_scope)
 
     for uat in open_uat_items:
         if child_in_closed_backlog(uat):
             continue
         if uat.assignee_id in uat_by_assignee_all:
             uat_by_assignee_all[uat.assignee_id].append(uat)
-            if version_id is None or uat.version_id == version_id:
+            # Standalone UAT work belongs to UAT; linked support follows its requirement.
+            stage_matches = stage is None or (
+                stage == uat.requirement.current_stage if uat.requirement is not None
+                else stage in {"uat_test", "uat_acceptance"}
+            )
+            if (version_id is None or uat.version_id == version_id) and stage_matches:
                 uat_by_assignee_filtered[uat.assignee_id].append(uat)
 
     cards: list[DeveloperWorkloadCard] = []
@@ -368,16 +382,18 @@ def build_workbench_workload(
 
     for dev in developers:
         all_dev_reqs = reqs_by_owner.get(dev.id, [])
-        # Exclude prd_release from active owned WIP & spanning version pressure
-        unreleased_non_prd = [r for r in all_dev_reqs if r.current_stage != "prd_release"]
+        unreleased_in_flight = [r for r in all_dev_reqs if r.current_stage != "completed"]
         hands_on_reqs = [
-            r for r in unreleased_non_prd if r.current_stage in ACTIVE_EXECUTION_STAGES
+            r for r in unreleased_in_flight if r.current_stage in ACTIVE_EXECUTION_STAGES
         ]
         unreleased_ver_codes = sorted(
-            {r.version.code for r in unreleased_non_prd if r.version is not None}
+            {
+                r.version.code for r in unreleased_in_flight
+                if r.version is not None and r.current_stage not in DEV_CAPACITY_RELEASED_STAGES
+            }
         )
         active_wip_count = len(hands_on_reqs)
-        total_owned_count = len(unreleased_non_prd)
+        total_owned_count = len(unreleased_in_flight)
         spanning_versions = len(unreleased_ver_codes)
 
         dev_uat_all = uat_by_assignee_all.get(dev.id, [])
@@ -437,8 +453,6 @@ def build_workbench_workload(
                     blocker_reason=req.blocker_reason,
                     blocker_next_action=req.blocker_next_action,
                     blocker_next_check_date=req.blocker_next_check_date,
-                    needs_regression=req.needs_regression,
-                    regression_done=req.regression_done,
                     difficulty=cast(DifficultyTier, req.difficulty)
                     if req.difficulty is not None
                     else None,
@@ -453,7 +467,11 @@ def build_workbench_workload(
                     cross_tester_name=req.cross_tester.name if req.cross_tester else None,
                     planned_start_date=req.planned_start_date,
                     planned_test_date=req.planned_test_date,
-                    planned_release_date=req.planned_release_date,
+                    planned_release_date=req.version_planned_release_date,
+                    rework_tag_counts=req.rework_tag_counts,
+                    rework_tag_records=[
+                        ReworkTagRecord.model_validate(record) for record in req.rework_tags_json
+                    ],
                     actual_release_date=req.actual_release_date,
                 )
             )
@@ -461,10 +479,10 @@ def build_workbench_workload(
         has_any_alert = is_overloaded or dev_stalled > 0 or dev_blocked > 0
         if alerts_only and not has_any_alert:
             continue
-        # When filtering by version, keep developers who have matching requirements OR UAT items
-        if version_id is not None and not req_items and not dev_uat_display:
-            continue
-        if stage is not None and not req_items:
+        displayed_reviews = visible_reviews[dev.id]
+        displayed_cross_tests = visible_cross_tests[dev.id]
+        displayed_collab = displayed_reviews + displayed_cross_tests + len(dev_uat_display)
+        if (version_id is not None or stage is not None) and not (req_items or displayed_collab):
             continue
 
         if is_overloaded:
@@ -485,13 +503,13 @@ def build_workbench_workload(
                 stage_distribution=stage_dist,
                 stalled_count=dev_stalled,
                 blocked_count=dev_blocked,
-                code_reviewing_count=cr_cnt,
-                cross_testing_count=ct_cnt,
+                code_reviewing_count=displayed_reviews,
+                cross_testing_count=displayed_cross_tests,
                 open_uat_support_count=len(dev_uat_display),
                 open_uat_support_hours=round(
                     sum(u.estimated_hours for u in dev_uat_display), 1
                 ),
-                collab_load_count=collab_load,
+                collab_load_count=displayed_collab,
                 active_uat_support_items=[to_uat_support_brief(u) for u in dev_uat_display],
                 active_requirements=req_items,
             )

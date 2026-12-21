@@ -81,7 +81,12 @@ bash scripts/deveff.sh serve-prebuilt
 ## 更新已有离线部署
 
 增量包 `deveff-windows-delta-<日期>.zip` 复用已验收的 Windows venv、离线 wheels 与 Playwright 套件。
-在普通 CMD 停止服务后，执行 `deveff.bat backup-db`。切换到 `deveff` 的父目录，
+在普通 CMD 停止服务后，执行 `deveff.bat backup-db`。从早期内测探路目录切换到
+单一初始基线 `20261218_0001` 时，先确认待清理的数据库均为测试数据并保留备份，
+再清空旧测试 `data/*.db*`（包括 SQLite 的 WAL 和 SHM 文件）与旧
+`backend/alembic/versions/*.py`。按以下步骤解压增量包，再执行 `migrate` 创建新库。
+
+切换到 `deveff` 的父目录，
 使用 Windows `tar.exe -xf` 解压增量包覆盖代码；然后进入 `deveff`，
 执行 `deveff.bat migrate`，完成后运行 `deveff.bat serve-prebuilt`。Git Bash 可通过
 `bash scripts/deveff.sh` 执行相同命令。更新后首页可打开待合并队列及本地任务创建弹窗。
@@ -90,7 +95,4 @@ bash scripts/deveff.sh serve-prebuilt
 部署目录中可能留有旧版本的文件。迁移前先确认目标为普通目录且服务已停。
 升级后的端点由新代码定义，ACP 页面仅提供周期报告。
 
-需要回退时，优先恢复升级前配套的应用与数据库备份。包含镜像、合并队列、本地编号或阶段动态
-证据的数据库会拒绝直接降级。如确认可以丢弃这些数据并已完成备份，才在普通 CMD 设置
-`set DEVEFF_ALLOW_DESTRUCTIVE_DOWNGRADE=1` 或在 Git Bash 使用
-`export DEVEFF_ALLOW_DESTRUCTIVE_DOWNGRADE=1` 后执行指定 Alembic 降级。完成后清除该变量。
+需要回退时，恢复同一版本的应用目录和配套数据库备份。

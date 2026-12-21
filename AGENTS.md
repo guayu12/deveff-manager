@@ -1,8 +1,10 @@
 # DevEff Manager — Repository Instructions (Antigravity / Codex / Devin)
 
-DevEff Manager is a **local-first Phase 1 MVP** internal engineering effectiveness & scheduling workbench for a 10–20 developer team (10–40 requirements/month, max 3 concurrent unreleased monthly versions) following an **8-stage workflow** plus dedicated **UAT test support work items**:
+DevEff Manager is a **local-first Phase 1 MVP** internal engineering effectiveness & scheduling workbench for a 10–20 developer team (10–40 requirements/month, max 3 concurrent unreleased monthly versions) following a **6-stage workflow** plus dedicated **UAT test support work items**:
 
-`clarification` -> `development` -> `self_test` -> `cross_test` -> `code_review` -> `code_review_fix` -> `uat_test` -> `prd_release`
+`new` -> `tech_review` -> `development` -> `uat_test` -> `uat_acceptance` -> `completed`
+
+A backward stage transition records a reopen. Cross-test, code review, UAT testing and UAT acceptance are available as requirement-level rework tags and defect stages. Development capacity is released at UAT. Gantt bars end at planned test or version freeze. Release plans are always read from the version. Imports keep invalid source dates in the mirror and skip the two local plan dates. Manual edits and explicit date adoption validate date order.
 
 Developed & tested on **macOS**; deployed & run on **Windows 10 x64 intranet hosts WITHOUT administrator privileges and WITHOUT PowerShell** (use **Windows CMD `deveff.bat`** or **Git Bash `scripts/deveff.sh`**). Zero Docker dependency in Phase 1.
 
@@ -19,7 +21,7 @@ Developed & tested on **macOS**; deployed & run on **Windows 10 x64 intranet hos
 | `backend/app/ai/` | **ACP Client (`acp_client.py`)** -> isolated `data/acp_sandbox/` OpenCode (`opencode acp`), `report_service` for daily, weekly and monthly reports |
 | `backend/app/api/` | `/api/v1/` routes: `health`, `sync`, `workbench`, `requirements`, `versions`, `defects`, `uat_support`, `ai`, `insights` |
 | `backend/app/collector/` | Playwright MCP collector (`mcp>=2.0.0`, `@playwright/mcp@0.0.87` offline-kit `node` entry, mock collector, identity, CLI) |
-| `backend/alembic/` | Batch migrations through `20261217_0006` (`render_as_batch=True`, SQLite FK-safe DDL + `PRAGMA foreign_key_check`) |
+| `backend/alembic/` | Single initial migration `20261218_0001` (`render_as_batch=True`, SQLite FK-safe DDL + `PRAGMA foreign_key_check`) |
 | `frontend/src/` | React 19 + TS + Vite + Tailwind + TanStack Query (View A workbench + UAT support + AI ACP center + View B) |
 | `deveff.bat` / `scripts/deveff.sh` | Windows non-admin CMD (CRLF, no delayed expansion) & Git Bash runners (zero PowerShell!) |
 | `data/` & `agent-browser-offline-kit/` | Local runtime data (`deveff.db`, `deveff_mock.db`, `acp_sandbox/`, `backups/`) & offline kit — **strictly gitignored** |
@@ -44,7 +46,7 @@ Developed & tested on **macOS**; deployed & run on **Windows 10 x64 intranet hos
 - **Playwright-Only Phase 1**: Formally support `MCP_BROWSER_PROVIDER=playwright` (`@playwright/mcp@0.0.87`) only; other providers raise explicit `NotImplementedError`.
 - **Reuse Daily Chrome Profile (Default `MCP_MODE=extension`)**: Load unpacked MV3 extension (`playwright-mcp-bridge-unpacked/`, ID `mmlmfjhmonkocbjadbfplnigmagldckm`) in daily Chrome; attach via `--extension` (`PLAYWRIGHT_MCP_EXTENSION_TOKEN` + optional `--profile-dir-name`). Enable only **1** `chrome.debugger` extension per tab and narrow Site Access to intranet domains.
 - **Offline Kit Launch (NO `.bin/*` symlinks on Windows)**: Always invoke real JS entry via `node`: `node <KIT_ROOT>\offline-packages\runtime\node_modules\@playwright\mcp\cli.js --extension --codegen none --snapshot-mode none --background --allowed-origins "<semi;colon>" --redact-url-params ...` with `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and minimal subprocess env allowlist.
-- **Playwright MCP 0.0.87 Contract**: `browser_network_requests` requires `{"static": false}`; `browser_network_request` requires `{"index": int>=1, "part": "response-body"}`; `browser_evaluate` uses `format="json"` and parses `### Result` Markdown blocks. Unknown stages return `None` (never fall back to `clarification`); 0-item fallback returns `status="empty"`.
+- **Playwright MCP 0.0.87 Contract**: `browser_network_requests` requires `{"static": false}`; `browser_network_request` requires `{"index": int>=1, "part": "response-body"}`; `browser_evaluate` uses `format="json"` and parses `### Result` Markdown blocks. Unknown stages return `None` (never fall back to `new`); 0-item fallback returns `status="empty"`.
 
 - **Dual Ledger**: Sync refreshes the mirror. Use the visible Shenbing `#number` for lookup and association, with a cross-project collision guard. Keep the numeric `source_internal_id` for the activity API. Apply local changes only after confirmation with a current decision token, and preserve the source timestamp separately from the monotonic local timeline.
 
@@ -81,7 +83,7 @@ Developed & tested on **macOS**; deployed & run on **Windows 10 x64 intranet hos
 | [docs/architecture.md](docs/architecture.md) | Local-first architecture, 14-table SQLite WAL schema, online backup, PG path, Windows runtime |
 | [docs/mcp-shenbing-collection.md](docs/mcp-shenbing-collection.md) | Playwright MCP 0.0.87 offline-kit `node` entry, Chrome extension reuse, YAML selectors |
 | [docs/acp-opencode-and-windows.md](docs/acp-opencode-and-windows.md) | ACP JSON-RPC 2.0 sandbox, period-true reports, Windows CMD/Git Bash runbook |
-| [docs/metrics-and-gsm.md](docs/metrics-and-gsm.md) | 8-stage GSM metrics, stage workday stall + blocker pause, hands-on WIP + collab load, UAT support |
+| [docs/metrics-and-gsm.md](docs/metrics-and-gsm.md) | 6-stage GSM metrics, stage workday stall + blocker pause, hands-on WIP + collab load, UAT support |
 | [docs/difficulty-and-evaluation.md](docs/difficulty-and-evaluation.md) | Nullable 5-tier anchors (`XS`–`XL`), 4D manager-only calibration, non-coding credits, anti-gaming guardrails |
 | [docs/roadmap.md](docs/roadmap.md) | Wave 1 (hardened MVP) -> Week 0 Windows probe -> Wave 2 / Phase 1.5 -> Phase 2 -> Phase 3 |
 
@@ -90,5 +92,5 @@ Developed & tested on **macOS**; deployed & run on **Windows 10 x64 intranet hos
 | `shenbing-mcp-collector` | Playwright MCP 0.0.87 offline `node` launch, Chrome `--extension` reuse, XHR/DOM selectors, snapshots |
 | `opencode-acp` | Isolated ACP JSON-RPC 2.0 bridge, period-true reports, Windows CMD/Git Bash |
 | `sqlite-migration` | Portable SQLAlchemy 2.0 models, Alembic batch migrations (`alembic check` clean), SQLite online backup |
-| `metrics-and-api` | 8-stage transitions, workday stall + blocker pause, hands-on WIP, UAT support, optimistic-lock REST DTOs |
+| `metrics-and-api` | 6-stage transitions, workday stall + blocker pause, hands-on WIP, UAT support, optimistic-lock REST DTOs |
 | `verify-pr` | Full lint, typecheck, `alembic check`, pytest, vitest, frontend build, and security/ethics/hygiene audit |

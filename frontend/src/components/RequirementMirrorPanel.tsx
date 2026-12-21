@@ -21,6 +21,11 @@ export function RequirementMirrorPanel({ requirement, onOpenQueue }: {
         <span>本地实际：{STAGE_LABELS[requirement.current_stage]}</span>
         {mirror.version_code && <span>· {mirror.version_code}</span>}
         {mirror.owner_name && <span>· {mirror.owner_name}</span>}
+        {mirror.plan_date_warning && (
+          <p className="w-full rounded-md bg-amber-100 px-2 py-1 text-xs text-amber-950">
+            神兵计划日期异常：{mirror.plan_date_warning}。请以本地排期为准。
+          </p>
+        )}
         {mirror.has_pending_conflict && onOpenQueue && (
           <button type="button" className="ml-auto rounded border border-sky-300 px-2 py-1"
             onClick={onOpenQueue}>查看待合并差异</button>

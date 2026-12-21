@@ -40,6 +40,11 @@ export function SyncStatusBar({
   const latest = syncStatus?.latest_run;
   const authRequired = Boolean(syncStatus?.auth_required);
   const allowMock = Boolean(syncStatus?.allow_mock_write);
+  const configured = syncStatus?.selector?.include_completed;
+  const configuredLabel = configured == null
+    ? '按配置（默认：仅未完成）'
+    : configured ? '按配置（当前：包含已完成）' : '按配置（当前：仅未完成）';
+  const configFile = syncStatus?.selector?.file;
 
   return (
     <section aria-label="神兵采集同步状态" className="space-y-3">
@@ -117,8 +122,11 @@ export function SyncStatusBar({
           </button>
           <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
             完成项范围
-            <select value={completedScope} onChange={(event) => setCompletedScope(event.target.value)}>
-              <option value="configured">按配置</option>
+            <select value={completedScope} onChange={(event) => setCompletedScope(event.target.value)}
+              title={configFile
+                ? `默认值来自 ${configFile} 的 api_fetch.include_completed`
+                : '配置键 api_fetch.include_completed 未提供有效值时仅同步未完成项'}>
+              <option value="configured">{configuredLabel}</option>
               <option value="included">包含已完成</option>
               <option value="excluded">仅未完成</option>
             </select>

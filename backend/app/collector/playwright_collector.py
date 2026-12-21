@@ -55,17 +55,30 @@ def load_selector_config(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def describe_selectors(settings: Settings) -> dict[str, str | None]:
+def _api_fetch_enabled(strategies: list[str], config: dict[str, Any]) -> bool:
+    return (
+        "api_fetch" in strategies and config.get("enabled") is not False
+        and bool(str(config.get("endpoint") or "").strip())
+    )
+
+
+def describe_selectors(settings: Settings) -> dict[str, str | bool | None]:
     path = settings.resolved_selectors_path
-    info: dict[str, str | None] = {
+    info: dict[str, str | bool | None] = {
         "file": sanitize_log_text(path.name), "strategy": None, "project_id": None,
+        "include_completed": None,
     }
     try:
         config = load_selector_config(path)
         extraction = config.get("extraction") or {}
         api = extraction.get("api_fetch") or {}
-        for strategy in extraction.get("strategy_order") or ["xhr", "dom_evaluate"]:
-            if strategy == "api_fetch" and api.get("endpoint") and api.get("enabled", True):
+        strategies = list(extraction.get("strategy_order") or ["xhr", "dom_evaluate"])
+        use_api = _api_fetch_enabled(strategies, api)
+        completed = api.get("include_completed")
+        if use_api and isinstance(completed, bool):
+            info["include_completed"] = completed
+        for strategy in ["api_fetch"] if use_api and completed is True else strategies:
+            if strategy == "api_fetch" and use_api:
                 project = str(api.get("project_id") or "")
                 info.update(strategy="api_fetch", project_id=project if project.isdigit() else None)
                 break
@@ -120,14 +133,14 @@ def is_origin_allowed(current_url: str, allowed_origins: list[str]) -> bool:
 
 
 def normalize_stage(raw_stage: str, stage_mapping: dict[str, str | None]) -> StageName | None:
-    """Map raw Shenbing stage string to canonical 8-stage enum without silent fallback.
+    """Map raw Shenbing stage string to the canonical enum without silent fallback.
 
     Match priority:
     1. Exact match in `stage_mapping`
     2. Exact match in canonical `STAGE_ORDER` (case-insensitive)
     3. Longest-key-first substring match in `stage_mapping` (prevents "UAT测试中" -> "测试中"
        or "代码评审修改中" -> "代码评审" collisions)
-    4. Returns None if unmapped (NEVER silently falls back to 'clarification')
+    4. Returns None if unmapped. Completed aliases require exact matches.
     """
     cleaned = (raw_stage or "").strip()
     if not cleaned:
@@ -136,7 +149,7 @@ def normalize_stage(raw_stage: str, stage_mapping: dict[str, str | None]) -> Sta
         mapped = stage_mapping[cleaned]
         return mapped if mapped in STAGE_ORDER else None
     lowered = cleaned.lower()
-    if lowered in STAGE_ORDER and lowered != "prd_release":
+    if lowered in STAGE_ORDER:
         return lowered
 
     # Longest key first to avoid shorter substrings shadowing specific stage names
@@ -146,7 +159,7 @@ def normalize_stage(raw_stage: str, stage_mapping: dict[str, str | None]) -> Sta
         reverse=True,
     )
     for key, target in ordered_keys:
-        if target != "prd_release" and key in cleaned:
+        if target != "completed" and key in cleaned:
             return target
     return None
 
@@ -274,11 +287,17 @@ def extract_items_from_xhr_payload(
             ext_id = prefix + ext_id
 
         raw_stage = str(_get_nested_value(row, field_map.get("stage_raw", "status")) or "")
+        text_stage = normalize_stage(raw_stage, stage_mapping)
+        completed_label = raw_stage.strip() in (xhr_config.get("completed_stage_labels") or [])
         stage_id = _text_field(row, field_map, "stage_id", "stage_id")
         if stage_id is not None and stage_id in stage_ids:
             mapped_stage = normalize_stage(stage_id, stage_ids)
+            if mapped_stage == "completed" and raw_stage.strip() and not (
+                text_stage == "completed" or (text_stage is None and completed_label)
+            ):
+                mapped_stage = None
         else:
-            mapped_stage = normalize_stage(raw_stage, stage_mapping)
+            mapped_stage = text_stage
         if mapped_stage is None:
             unmapped.append({"external_id": ext_id, "title": title, "raw_stage": raw_stage})
 
@@ -377,9 +396,6 @@ def extract_items_from_xhr_payload(
                     _get_nested_value(row, field_map.get("planned_test_date", "planTestDate"),
                                       custom_fields=xhr_config.get("custom_fields"))
                 ),
-                planned_release_date=_parse_optional_date(
-                    _get_nested_value(row, field_map.get("planned_release_date", "planReleaseDate"))
-                ),
                 difficulty=None,
                 source_url=sanitize_url(raw_source_url) or None,
                 project_id=_text_field(row, field_map, "project_id", "project_id"),
@@ -391,7 +407,7 @@ def extract_items_from_xhr_payload(
                     _get_nested_value(row, field_map.get("due_date", "dueDate"))
                 ),
                 is_completed_or_archived=(
-                    raw_stage.strip() in (xhr_config.get("completed_stage_labels") or [])
+                    mapped_stage == "completed" or completed_label or text_stage == "completed"
                     or bool(_text_field(row, field_map, "source_done_at", "completed_at"))
                     or any(
                         _get_nested_value(row, path) in (True, "true", "1")
@@ -439,9 +455,14 @@ def extract_items_from_dom_rows(
                 cross_tester_name=str(row.get("cross_tester_name") or "").strip() or None,
                 planned_start_date=_parse_optional_date(row.get("planned_start_date")),
                 planned_test_date=_parse_optional_date(row.get("planned_test_date")),
-                planned_release_date=_parse_optional_date(row.get("planned_release_date")),
                 difficulty=None,
                 source_url=sanitize_url(raw_url) or None,
+                is_completed_or_archived=(
+                    mapped_stage == "completed"
+                    or any(row.get(flag) in (True, "true", "1") for flag in (
+                        "is_completed_or_archived", "completed", "archived",
+                    ))
+                ),
                 raw_json=sanitize_payload(row, preserve_text=True),
             )
         )
@@ -965,13 +986,10 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
             extract_cfg.get("strategy_order") or ["xhr", "dom_evaluate", "snapshot_fallback"]
         )
 
-        use_api = bool(
-            "api_fetch" in strategies and api_config.get("enabled", True)
-            and api_config.get("endpoint")
-        )
+        use_api = _api_fetch_enabled(strategies, api_config)
         completed = (
             self._include_completed if self._include_completed is not None
-            else use_api and bool(api_config.get("include_completed", False))
+            else use_api and api_config.get("include_completed") is True
         )
         if completed:
             completed_params = (
@@ -1026,7 +1044,7 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
                 safe_page_url = sanitize_url(page_state.get("url") or list_url)
                 for strategy in strategies:
                     if strategy == "api_fetch":
-                        if not api_config.get("enabled", True) or not api_config.get("endpoint"):
+                        if not use_api:
                             continue
                         try:
                             collection_result = await self._collect_api(

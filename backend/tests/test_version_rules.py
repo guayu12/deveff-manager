@@ -63,7 +63,6 @@ def test_version_api_cap_workload_and_schedule(client: TestClient, db_session: S
             title=version["code"], external_id=f"#{version['id']}", current_stage="development",
             stage_entered_at=now, version_id=version["id"], owner_id=dev.id,
             planned_start_date=date(2026, 12, 15), planned_test_date=date(2026, 12, 18),
-            planned_release_date=date(2026, 12, 21),
         )
         db_session.add(req)
         made.append(req)
@@ -71,7 +70,7 @@ def test_version_api_cap_workload_and_schedule(client: TestClient, db_session: S
     for rank in range(4):
         db_session.add(Defect(
             requirement_id=made[-1].id, version_id=backlog["id"],
-            title=f"搁置缺陷 {rank}", stage_found="uat", severity="P1", status="open",
+            title=f"搁置缺陷 {rank}", stage_found="uat_test", severity="P1", status="open",
         ))
     db_session.commit()
 
@@ -105,7 +104,7 @@ def test_version_api_cap_workload_and_schedule(client: TestClient, db_session: S
     assert summary["active_unreleased_monthly_versions"] == 4
     assert summary["max_parallel_versions_exceeded"] and summary["parallel_version_limit_exceeded"]
     db_session.add(Requirement(
-        title="历史完成需求", external_id="#901", current_stage="prd_release",
+        title="历史完成需求", external_id="#901", current_stage="completed",
         version_id=fourth["id"], stage_entered_at=now,
     ))
     db_session.commit()
@@ -150,7 +149,7 @@ def test_backlog_risk_and_open_children_follow_requirement_version(
     db_session.add(req)
     db_session.flush()
     defects = [
-        Defect(requirement_id=req.id, version_id=monthly, stage_found="uat", severity="P1",
+        Defect(requirement_id=req.id, version_id=monthly, stage_found="uat_test", severity="P1",
                title=status, status=status) for status in ("open", "closed")
     ]
     supports = [

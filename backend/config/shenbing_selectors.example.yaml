@@ -104,7 +104,7 @@ extraction:
       cross_tester_name: "tester.name"
       planned_start_date: "planStartDate"
       planned_test_date: "planTestDate"
-      planned_release_date: "planReleaseDate"
+      due_date: "dueDate"
       source_url: "url"
 
   dom_evaluate:
@@ -122,8 +122,6 @@ extraction:
         selector: "td[data-col='owner'], td:nth-child(5)"
       cross_tester_name:
         selector: "td[data-col='tester'], td:nth-child(6)"
-      planned_release_date:
-        selector: "td[data-col='release_date'], td:nth-child(7)"
       source_url:
         selector: "td[data-col='code'] a, td:nth-child(1) a"
         attr: "href"
@@ -133,58 +131,52 @@ extraction:
     save_raw_snapshot: false
     export_dir: "data/snapshots"
 
-# Map Shenbing raw status strings to DevEff exact 8-stage workflow (longest-key-first matching).
+# Map Shenbing raw status strings to DevEff six canonical stages (longest-key-first matching).
 # Unmapped XHR/API rows are mirrored without a mapped stage and reported in unmapped_count.
 # They must not automatically advance a local stage.
 stage_mapping:
-  "需求澄清": "clarification"
-  "待澄清": "clarification"
-  "评审中": "clarification"
-  "待开发": "clarification"
-  "clarification": "clarification"
-
-  "开发中": "development"
-  "研发中": "development"
-  "返工中": "development"
-  "打回修改": "development"
-  "development": "development"
-
-  "开发自测": "self_test"
-  "自测中": "self_test"
-  "待提测": "self_test"
-  "self_test": "self_test"
-
-  "交叉测试": "cross_test"
-  "联调测试": "cross_test"
-  "测试中": "cross_test"
-  "cross_test": "cross_test"
-
-  "代码评审修改中": "code_review_fix"
-  "代码评审修改": "code_review_fix"
-  "评审修改中": "code_review_fix"
-  "CR修改中": "code_review_fix"
-  "CR修改": "code_review_fix"
-  "code_review_fix": "code_review_fix"
-
-  "代码评审中": "code_review"
-  "代码评审": "code_review"
-  "待评审": "code_review"
-  "CR中": "code_review"
-  "code_review": "code_review"
-
-  "UAT测试中": "uat_test"
-  "UAT测试": "uat_test"
-  "UAT验收": "uat_test"
-  "验收中": "uat_test"
-  "uat_test": "uat_test"
-  "uat_release": "uat_test"
-
-  "生产上线": "prd_release"
+  "新建": new
+  "技术方案评审中": tech_review
+  "研发中": development
+  "UAT测试中": uat_test
+  "UAT验收": uat_acceptance
+  "UAT验收中": uat_acceptance
+  "业务验收": uat_acceptance
+  "业务验收中": uat_acceptance
+  "待业务验收": uat_acceptance
+  "业务验收完成": uat_acceptance
+  "完成": completed
+  "生产部署中": completed
+  "生产验收中": completed
   "待上线": null
-  "生产验收中": null
-  "已上线": "prd_release"
-  "发布完成": "prd_release"
-  "prd_release": "prd_release"
+  "开发中": development
+  "返工中": development
+  "打回修改": development
+  "开发自测": development
+  "开发自测中": development
+  "自测中": development
+  "待提测": development
+  "交叉测试": development
+  "交叉测试中": development
+  "联调测试": development
+  "测试中": development
+  "代码评审修改中": development
+  "代码评审修改": development
+  "评审修改中": development
+  "CR修改中": development
+  "CR修改": development
+  "代码评审中": development
+  "代码评审": development
+  "待评审": development
+  "CR中": development
+  "需求澄清": new
+  "待澄清": new
+  "待开发": new
+  "UAT测试": uat_test
+  "验收中": uat_acceptance
+  "生产上线": completed
+  "已上线": completed
+  "发布完成": completed
 
 version_status_mapping:
   "规划中": "planning"

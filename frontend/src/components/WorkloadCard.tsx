@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import {
   UAT_CATEGORY_LABELS,
+  REWORK_TAGS,
+  type ReworkTagCode,
   type DeveloperWorkloadCard,
 } from '../api/types';
 import { DifficultyBadge, StageBadge } from './StageBadge';
@@ -67,20 +69,20 @@ export function WorkloadCard({ card, onSelectRequirement }: WorkloadCardProps) {
             </span>
             {card.code_reviewing_count > 0 && (
               <span
-                title="当前正处于代码评审阶段、待其评审的需求数"
+                title="研发中且已指派给此人的代码评审需求数"
                 className="inline-flex items-center gap-1 rounded-md bg-cyan-50 px-1.5 py-0.5 text-cyan-800 ring-1 ring-cyan-200/70"
               >
                 <Code2 className="h-3 w-3" aria-hidden="true" />
-                评审中 {card.code_reviewing_count}
+                待评审 {card.code_reviewing_count}
               </span>
             )}
             {card.cross_testing_count > 0 && (
               <span
-                title="当前正处于交叉测试阶段、待其测试的需求数"
+                title="研发中且已指派给此人的交叉测试需求数"
                 className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-1.5 py-0.5 text-teal-700 ring-1 ring-teal-200/70"
               >
                 <Handshake className="h-3 w-3" aria-hidden="true" />
-                交测中 {card.cross_testing_count}
+                待交测 {card.cross_testing_count}
               </span>
             )}
             {card.open_uat_support_count > 0 && (
@@ -97,7 +99,7 @@ export function WorkloadCard({ card, onSelectRequirement }: WorkloadCardProps) {
 
         <div className="shrink-0 text-right tabular-nums">
           <div
-            title="动手 WIP = 当前处于「开发 / 开发自测 / 评审修改」阶段的需求数（不含等待与已上线）"
+            title="动手 WIP 为当前处于研发中的主责需求数"
             className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold ${
               card.is_overloaded
                 ? 'bg-rose-100 text-rose-800'
@@ -193,11 +195,14 @@ export function WorkloadCard({ card, onSelectRequirement }: WorkloadCardProps) {
                     打回 {req.reopen_count} 次
                   </span>
                 )}
-                {req.needs_regression && !req.regression_done && (
-                  <span className="rounded bg-fuchsia-100 px-1.5 py-0.5 font-medium text-fuchsia-800">
-                    待回归验证
-                  </span>
-                )}
+                {(Object.keys(REWORK_TAGS) as ReworkTagCode[]).map((tag) => {
+                  const count = req.rework_tag_counts?.[tag] ?? 0;
+                  return count > 0 && (
+                    <span key={tag} className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-900">
+                      {REWORK_TAGS[tag]}×{count}
+                    </span>
+                  );
+                })}
                 {req.open_defect_count > 0 && (
                   <span className="inline-flex items-center gap-0.5 rounded bg-slate-200/70 px-1.5 py-0.5 text-slate-700">
                     <Bug className="h-3 w-3" aria-hidden="true" />

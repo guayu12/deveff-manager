@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import {
   STAGE_ORDER,
@@ -24,8 +24,7 @@ function versionCard(version_kind: VersionKind, id: number): VersionHealthSummar
   };
 }
 
-it('labels five kinds, collapses the backlog and reports the monthly-only cap', () => {
-  const summary: WorkbenchSummaryResponse = {
+const sampleSummary: WorkbenchSummaryResponse = {
     unreleased_versions: versionKinds.map(versionCard),
     parallel_version_count: 5, parallel_version_limit: 3, parallel_version_limit_exceeded: false,
     max_parallel_versions_exceeded: false, active_unreleased_monthly_versions: 3,
@@ -34,7 +33,10 @@ it('labels five kinds, collapses the backlog and reports the monthly-only cap', 
     overall_stalled_count: 0, overall_blocked_count: 0, overall_open_defects: 0,
     overall_open_p0_p1_defects: 0, overall_open_uat_support: 0, overall_dora_rework_rate: null,
     developers: [],
-  };
+};
+
+it('labels five kinds, collapses the backlog and reports the monthly-only cap', () => {
+  const summary = sampleSummary;
   const onSelectVersion = vi.fn();
   const { rerender } = render(<VersionHealthGrid
     summary={summary} selectedVersionId={null} onSelectVersion={onSelectVersion}
@@ -54,4 +56,27 @@ it('labels five kinds, collapses the backlog and reports the monthly-only cap', 
   />);
   expect(screen.getByRole('heading', { name: '并行月版本 4 / 3' })).toBeVisible();
   expect(screen.getByRole('alert')).toHaveTextContent('4 个未发布月版本');
+});
+
+it('saves two version dates with the revision captured when editing began', async () => {
+  const updatedAt = '2026-12-18T08:00:00Z';
+  const version = { ...versionCard('monthly', 1), updated_at: updatedAt };
+  const save = vi.fn().mockResolvedValue(undefined);
+  const { rerender } = render(<VersionHealthGrid
+    summary={{ ...sampleSummary, unreleased_versions: [version] }}
+    selectedVersionId={null} onSelectVersion={() => {}} onSaveVersionSchedule={save}
+  />);
+  fireEvent.click(screen.getByRole('button', { name: '编辑排期' }));
+  fireEvent.change(screen.getByLabelText('计划封板日'), { target: { value: '2026-12-19' } });
+  fireEvent.change(screen.getByLabelText('计划上线日'), { target: { value: '2026-12-22' } });
+  rerender(<VersionHealthGrid summary={{ ...sampleSummary, unreleased_versions: [
+    { ...version, updated_at: '2026-12-18T08:05:00Z' },
+  ] }} selectedVersionId={null} onSelectVersion={() => {}} onSaveVersionSchedule={save} />);
+  fireEvent.click(screen.getByRole('button', { name: '保存排期' }));
+  expect(save).toHaveBeenCalledWith(1, {
+    expected_updated_at: updatedAt,
+    planned_freeze_date: '2026-12-19',
+    planned_release_date: '2026-12-22',
+  });
+  await waitFor(() => expect(screen.getByRole('button', { name: '编辑排期' })).toBeVisible());
 });

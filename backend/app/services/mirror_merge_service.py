@@ -32,19 +32,19 @@ from app.services.stage_diff_service import (
     SyncDiffSummary,
     _resolve_or_create_version,
     apply_stage_transition,
+    describe_plan_date_order_issue,
     latest_local_stage_time,
     sync_scraped_requirements,
     validate_plan_dates,
 )
 
-PLAN_FIELDS = ("planned_start_date", "planned_test_date", "planned_release_date")
+PLAN_FIELDS = ("planned_start_date", "planned_test_date")
 FIELD_LABELS = {
     "current_stage": "阶段",
     "version_code": "版本",
     "owner": "主开发",
     "planned_start_date": "计划开始",
     "planned_test_date": "计划提测",
-    "planned_release_date": "计划上线",
 }
 _SOURCE_FIELDS = (
     "project_id",
@@ -91,13 +91,12 @@ class MergeConflict(ValueError):
 class LocalRequirement:
     title: str
     summary: str = ""
-    current_stage: StageName = "clarification"
+    current_stage: StageName = "new"
     owner_id: int | None = None
     version_id: int | None = None
     difficulty: DifficultyTier | None = None
     planned_start_date: date | None = None
     planned_test_date: date | None = None
-    planned_release_date: date | None = None
 
 
 def upsert_mirror_ledger(
@@ -261,7 +260,10 @@ def _signature(values: Any) -> str:
 
 def mirror_revision(mirror: ShenbingMirrorItem) -> str:
     return _signature({
-        **{field: getattr(mirror, field) for field in _SOURCE_FIELDS},
+        **{
+            field: getattr(mirror, field) for field in _SOURCE_FIELDS
+            if field != "due_date"
+        },
         "external_id": mirror.external_id,
         "raw_stage": mirror.raw_stage,
         "mapped_stage": mirror.mapped_stage,
@@ -308,7 +310,7 @@ def candidate_needs_review(candidate: SyncMergeCandidate) -> bool:
 def _source_stage_uncertain(mirror: ShenbingMirrorItem) -> bool:
     return (
         mirror.mapped_stage is None or mirror.activity_sync_error is not None
-        or (mirror.is_completed_or_archived and mirror.mapped_stage != "prd_release")
+        or (mirror.is_completed_or_archived and mirror.mapped_stage != "completed")
     )
 
 
@@ -324,8 +326,14 @@ def build_diff(db: Session, req: Requirement, mirror: ShenbingMirrorItem) -> lis
         "owner": local_owner,
         **{field: getattr(req, field) for field in PLAN_FIELDS},
     }
+    warning = describe_plan_date_order_issue(*(getattr(mirror, field) for field in PLAN_FIELDS))
+    stage_matches = mirror.mapped_stage == req.current_stage or (
+        mirror.mapped_stage == "uat_test" and req.current_stage == "uat_acceptance"
+    )
     diffs = []
     for field, value in _source_values(mirror).items():
+        if (field in PLAN_FIELDS and warning) or (field == "current_stage" and stage_matches):
+            continue
         local_value = local[field]
         if field != "owner" and value is None:
             continue
@@ -349,11 +357,10 @@ def build_diff(db: Session, req: Requirement, mirror: ShenbingMirrorItem) -> lis
             "local_schedule_override": field in PLAN_FIELDS and req.local_schedule_override,
         }
         diffs.append(diff)
-    local_completed = req.current_stage == "prd_release" or req.is_archived
+    local_completed = req.current_stage == "completed" or req.is_archived
     if (
         _source_stage_uncertain(mirror)
-        or (mirror.mapped_stage == req.current_stage
-            and mirror.is_completed_or_archived != local_completed)
+        or (stage_matches and _is_baseline(mirror) != local_completed)
     ):
         diffs.append({
             "field": "needs_manual_stage",
@@ -373,7 +380,7 @@ def reconcile_mirror_with_workbench(db: Session) -> None:
     mirrors = list(db.scalars(mirror_query))
     reqs = list(db.scalars(select(Requirement).order_by(Requirement.id).with_for_update()))
     by_mirror = {r.shenbing_mirror_id: r for r in reqs if r.shenbing_mirror_id is not None}
-    legacy = {
+    unlinked_by_external_id = {
         r.external_id: r
         for r in reqs
         if r.source_kind == "linked_shenbing" and r.shenbing_mirror_id is None
@@ -383,7 +390,7 @@ def reconcile_mirror_with_workbench(db: Session) -> None:
     }
     relevant: set[tuple[int, str]] = set()
     for mirror in mirrors:
-        req = by_mirror.get(mirror.id) or legacy.get(mirror.external_id)
+        req = by_mirror.get(mirror.id) or unlinked_by_external_id.get(mirror.external_id)
         if req is not None and mirror.sync_state == "active":
             req.shenbing_mirror_id = mirror.id
             req.last_synced_at = mirror.last_synced_at
@@ -394,7 +401,7 @@ def reconcile_mirror_with_workbench(db: Session) -> None:
             continue
         diff: list[dict[str, Any]] = []
         if mirror.sync_state == "missing_from_latest":
-            if req is None or req.is_archived or req.current_stage == "prd_release":
+            if req is None or req.is_archived or req.current_stage == "completed":
                 continue
             kind = "missing_from_source"
             signature = _signature(kind)
@@ -490,7 +497,7 @@ def create_local_requirement(db: Session, draft: LocalRequirement) -> Requiremen
 
 
 def _is_baseline(mirror: ShenbingMirrorItem) -> bool:
-    return mirror.mapped_stage == "prd_release" or mirror.is_completed_or_archived
+    return mirror.mapped_stage == "completed" or mirror.is_completed_or_archived
 
 
 def _baseline_date(mirror: ShenbingMirrorItem, dynamic: datetime | None) -> datetime | None:
@@ -501,7 +508,7 @@ def _baseline_date(mirror: ShenbingMirrorItem, dynamic: datetime | None) -> date
 def _backfill_baseline_evidence(
     db: Session, req: Requirement, mirror: ShenbingMirrorItem,
 ) -> None:
-    if req.current_stage != "prd_release" or mirror.mapped_stage != "prd_release":
+    if req.current_stage != "completed" or mirror.mapped_stage != "completed":
         return
     _, dynamic, _ = _stage_evidence(mirror)
     if dynamic is None:
@@ -558,7 +565,7 @@ def change_requirement_version(
 def _as_scraped(mirror: ShenbingMirrorItem) -> ScrapedRequirement:
     source, timestamp, _ = _stage_evidence(mirror)
     baseline_time = (
-        _baseline_date(mirror, timestamp if mirror.mapped_stage == "prd_release" else None)
+        _baseline_date(mirror, timestamp if mirror.mapped_stage == "completed" else None)
         if _is_baseline(mirror) else None
     )
     return ScrapedRequirement(
@@ -580,13 +587,10 @@ def _same_link_baseline(
 ) -> bool:
     if not _is_baseline(mirror) or mirror.stage_observation is None:
         return False
-    observation = RequirementStageEvent.source_observation == mirror.stage_observation
-    if match := re.fullmatch(r"legacy-(\d+)", mirror.stage_observation):
-        observation = or_(observation, RequirementStageEvent.id == int(match[1]))
     linked = db.scalar(select(RequirementStageEvent).where(
         RequirementStageEvent.requirement_id == req.id,
         RequirementStageEvent.event_type == "baseline_import",
-        observation,
+        RequirementStageEvent.source_observation == mirror.stage_observation,
         RequirementStageEvent.from_stage == RequirementStageEvent.to_stage,
     ).order_by(RequirementStageEvent.id.desc()).limit(1))
     return linked is not None and (
@@ -606,6 +610,8 @@ def _apply_fields(
 ) -> None:
     if not set(fields) <= FIELD_LABELS.keys():
         raise MergeConflict("包含不可合并的字段。")
+    if set(fields).intersection(PLAN_FIELDS):
+        validate_plan_dates(*(getattr(mirror, field) for field in PLAN_FIELDS))
     observed_fields = _source_values(mirror)
     fields = [
         field for field in fields
@@ -662,7 +668,7 @@ def _apply_fields(
                 )
             except InvalidStageTimeline as exc:
                 raise MergeConflict(str(exc)) from exc
-            if (baseline_time and mirror.mapped_stage == "prd_release"
+            if (baseline_time and mirror.mapped_stage == "completed"
                 and req.actual_release_date is None):
                 req.actual_release_date = business_today(baseline_time)
     if fields and req.row_version == start_version:
@@ -715,7 +721,7 @@ def link_shenbing(
             source_observation=mirror.stage_observation,
             source_evidence=("activity" if dynamic else "completion_date") if fact else None,
         ))
-        if fact and req.current_stage == "prd_release" and not req.actual_release_date:
+        if fact and req.current_stage == "completed" and not req.actual_release_date:
             req.actual_release_date = business_today(fact)
     if req.row_version == initial_version:
         req.row_version += 1
@@ -744,13 +750,14 @@ def resolve_candidate(
     note: str = "",
     migrate_open_children: bool = True,
     treat_as_correction: bool = False,
-) -> None:
+) -> str | None:
     if candidate.status != "pending":
         raise MergeConflict("待确认项已变化，请刷新后重试。")
     if candidate.candidate_type not in _ACTION_TYPES.get(action, set()):
         raise MergeConflict("该操作与待确认项类型不匹配。")
     mirror = candidate.mirror
     req = candidate.requirement
+    warning = None
     if action == "link_existing":
         target = db.get(Requirement, target_requirement_id) if target_requirement_id else None
         if target is None:
@@ -766,10 +773,14 @@ def resolve_candidate(
             raise MergeConflict("神兵阶段尚未映射，请先关联到本地任务或补齐映射。")
         if db.scalar(select(Requirement.id).where(Requirement.external_id == mirror.external_id)):
             raise MergeConflict("该神兵需求已在工作台中。")
-        validate_plan_dates(*(getattr(mirror, field) for field in PLAN_FIELDS))
+        warning = describe_plan_date_order_issue(*(getattr(mirror, f) for f in PLAN_FIELDS))
+        scraped = _as_scraped(mirror)
+        if warning:
+            scraped.planned_start_date = None
+            scraped.planned_test_date = None
         sync_scraped_requirements(
             db,
-            [_as_scraped(mirror)],
+            [scraped],
             synced_at=utcnow(),
             event_source="mcp_diff",
             data_confidence="confirmed",
@@ -792,6 +803,8 @@ def resolve_candidate(
     elif req is None:
         raise MergeConflict("本地需求已不存在。")
     elif action == "apply_mirror":
+        if fields is not None and set(fields).intersection(PLAN_FIELDS):
+            validate_plan_dates(*(getattr(mirror, field) for field in PLAN_FIELDS))
         available = {
             row["field"] for row in build_diff(db, req, mirror) if row["field"] in FIELD_LABELS
         }
@@ -804,7 +817,7 @@ def resolve_candidate(
         )
         candidate.status = "applied"
     elif action == "mark_released":
-        apply_stage_transition(db, req, "prd_release", source="manual", data_confidence="confirmed")
+        apply_stage_transition(db, req, "completed", source="manual", data_confidence="confirmed")
         candidate.status = "applied"
     elif action == "archive_local":
         req.is_archived = True
@@ -813,3 +826,4 @@ def resolve_candidate(
     candidate.resolved_note = note
     candidate.resolved_at = utcnow()
     db.flush()
+    return warning

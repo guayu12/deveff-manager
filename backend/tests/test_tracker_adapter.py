@@ -42,7 +42,7 @@ def config() -> dict[str, Any]:
                     "required_params": {"record_kind": "task", "order": "newest"},
                 },
                 "completed_stage_labels": ["完成"],
-                "stage_id_mapping": {"700": "prd_release"},
+                "stage_id_mapping": {"700": "completed"},
                 "custom_fields": {"collection": "attributes", "label": "label", "value": "data"},
                 "owner_primary_path": "custom_value:engineers",
                 "completed_flags": ["in_archive", "discarded", "declined"],
@@ -69,10 +69,11 @@ def config() -> dict[str, Any]:
             },
         },
         "stage_mapping": {
-            "新建": "clarification", "技术方案评审中": "clarification", "研发中": "development",
-            "开发自测中": "self_test", "交叉测试中": "cross_test", "代码评审中": "code_review",
-            "代码评审修改中": "code_review_fix", "UAT测试中": "uat_test", "完成": "prd_release",
-            "生产部署中": None, "生产验收中": None, "待上线": None,
+            "新建": "new", "技术方案评审中": "tech_review", "研发中": "development",
+            "开发自测中": "development", "交叉测试中": "development", "代码评审中": "development",
+            "代码评审修改中": "development", "UAT测试中": "uat_test",
+            "UAT验收中": "uat_acceptance", "完成": "completed",
+            "生产部署中": "completed", "生产验收中": "completed", "待上线": None,
         },
     }
 
@@ -102,7 +103,7 @@ def test_parse_observed_row_with_custom_fields(config: dict[str, Any], sample_ro
     assert row.due_date == date(2024, 2, 9)
     assert row.source_done_at.isoformat() == "2024-02-03T01:07:05+00:00"
     assert (row.owner_source, row.developer_count) == ("custom_developer", 1)
-    assert row.stage == "prd_release" and row.is_completed_or_archived
+    assert row.stage == "completed" and row.is_completed_or_archived
     developer = next(value for value in sample_row["attributes"] if value["label"] == "engineers")
     developer["data"] = developer["data"][0]
     assert parse(sample_row, config).owner_name == "示例研发"
@@ -117,10 +118,11 @@ def test_parse_observed_row_with_custom_fields(config: dict[str, Any], sample_ro
 
 
 @pytest.mark.parametrize(("label", "stage"), [
-    ("新建", "clarification"), ("技术方案评审中", "clarification"), ("研发中", "development"),
-    ("开发自测中", "self_test"), ("交叉测试中", "cross_test"), ("代码评审中", "code_review"),
-    ("代码评审修改中", "code_review_fix"), ("UAT测试中", "uat_test"), ("完成", "prd_release"),
-    ("生产部署中", None), ("生产验收中", None), ("待上线", None), ("未知状态", None),
+    ("新建", "new"), ("技术方案评审中", "tech_review"), ("研发中", "development"),
+    ("开发自测中", "development"), ("交叉测试中", "development"), ("代码评审中", "development"),
+    ("代码评审修改中", "development"), ("UAT测试中", "uat_test"), ("完成", "completed"),
+    ("生产部署中", "completed"), ("生产验收中", "completed"), ("UAT验收中", "uat_acceptance"),
+    ("待上线", None), ("未知状态", None),
     ("未完成", None), ("完成待验收", None),
 ])
 def test_tracker_stage_mapping(
@@ -129,9 +131,9 @@ def test_tracker_stage_mapping(
     sample_row.update(phase_name="", phase={"key": 42, "label": label}, finished=None)
     item = parse(sample_row, config)
     assert item.stage_raw == label and item.stage == stage
-    assert item.is_completed_or_archived == (label == "完成")
+    assert item.is_completed_or_archived == (stage == "completed")
     sample_row["phase"]["key"] = 700
-    assert parse(sample_row, config).stage == "prd_release"
+    assert parse(sample_row, config).stage == ("completed" if stage == "completed" else None)
 
 
 @pytest.mark.parametrize("completion_field", ["finished", "in_archive", "discarded", "declined"])
@@ -336,7 +338,7 @@ async def test_activity_deduplicates_across_page_boundary(
     monkeypatch.setattr(playwright_collector, "fetch_json", fetch)
     collector = PlaywrightShenbingCollector()
     item = ScrapedRequirement(
-        "#9001", "样本", "prd_release", stage_raw="完成", source_internal_id="90001",
+        "#9001", "样本", "completed", stage_raw="完成", source_internal_id="90001",
     )
     activity = {**config["extraction"]["activity_fetch"], "activity_delay_ms": 0}
     await collector._get_activities(None, [item], ORIGIN, activity, config["stage_mapping"])
@@ -411,7 +413,7 @@ async def test_activity_trust_and_future_evidence(
     monkeypatch.setattr(playwright_collector, "fetch_json", fetch)
     collector = PlaywrightShenbingCollector()
     item = ScrapedRequirement(
-        "#33", "样本", "prd_release", stage_raw="完成", source_internal_id="90001",
+        "#33", "样本", "completed", stage_raw="完成", source_internal_id="90001",
     )
     activity = {**config["extraction"]["activity_fetch"], "activity_delay_ms": 0}
     await collector._get_activities(None, [item], ORIGIN, activity, config["stage_mapping"])

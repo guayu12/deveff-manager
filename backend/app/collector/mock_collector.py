@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Any
+from uuid import NAMESPACE_OID, uuid5
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.collector.base import BaseShenbingCollector, CollectionResult, ScrapedRequirement
 from app.collector.identity import resolve_or_create_user
-from app.core.constants import DifficultyTier, SyncMode
+from app.core.constants import STAGE_LABELS_ZH, DifficultyTier, ReworkTagCode, SyncMode
 from app.core.time_utils import business_today, ensure_utc, utcnow
 from app.core.version_utils import classify_version_code
 from app.models import (
@@ -50,66 +51,38 @@ def build_mock_initial_stage_histories(
     now = ensure_utc(ref_now)
     specs: dict[str, list[tuple[str | None, str, str, float, str]]] = {
         "SB-1003": [
-            (None, "clarification", "enter", 96, "需求进入澄清"),
-            ("clarification", "development", "enter", 72, "评审通过进入开发"),
-            ("development", "self_test", "enter", 40, "功能开发完成进入自测"),
-            ("self_test", "cross_test", "enter", 28, "提测进入交叉测试"),
-            ("cross_test", "development", "reopen", 20, "交叉测试发现大文件切片内存泄漏打回"),
-            ("development", "cross_test", "enter", 14, "二次修复提交交叉测试"),
-            (
-                "cross_test",
-                "development",
-                "reopen",
-                10,
-                "边界空账单导出报 NPE，24 小时内二次打回（待复盘）",
-            ),
+            (None, "new", "enter", 96, "创建需求"),
+            ("new", "tech_review", "enter", 84, "技术方案评审"),
+            ("tech_review", "development", "enter", 72, "评审通过进入研发"),
+            ("development", "uat_test", "enter", 31, "提交 UAT 测试"),
+            ("uat_test", "development", "reopen", 28, "百万行导出超时"),
+            ("development", "uat_test", "enter", 17, "修正后提测"),
+            ("uat_test", "development", "reopen", 10, "空账单导出异常"),
         ],
         "SB-1011": [
-            (None, "clarification", "enter", 110, "需求进入澄清"),
-            ("clarification", "development", "enter", 88, "评审通过"),
-            ("development", "self_test", "enter", 52, "开发自测"),
-            ("self_test", "cross_test", "enter", 36, "首次提交交叉测试"),
-            ("cross_test", "development", "reopen", 28, "高并发取消锁超时打回"),
-            ("development", "cross_test", "enter", 18, "优化乐观锁后再次提测"),
-            (
-                "cross_test",
-                "development",
-                "reopen",
-                15,
-                "退款回调幂等校验遗漏，24 小时内二次打回（待复盘）",
-            ),
-            ("development", "cross_test", "enter", 12, "补充单元测试后重新进入交叉测试"),
+            (None, "new", "enter", 110, "创建需求"),
+            ("new", "development", "enter", 88, "进入研发"),
+            ("development", "uat_test", "enter", 36, "首次提测"),
+            ("uat_test", "development", "reopen", 28, "高并发取消锁超时"),
+            ("development", "uat_test", "enter", 18, "再次提测"),
+            ("uat_test", "development", "reopen", 15, "回调幂等校验遗漏"),
         ],
         "SB-1001": [
-            (None, "clarification", "enter", 150, "需求创建"),
-            ("clarification", "development", "enter", 120, "开发启动"),
-            ("development", "self_test", "enter", 90, "开发自测"),
-            ("self_test", "cross_test", "enter", 78, "提测进入交叉测试"),
-            ("cross_test", "development", "reopen", 70, "对账金额精度舍入问题打回"),
-            ("development", "cross_test", "enter", 62, "修复后重新进入交叉测试"),
+            (None, "new", "enter", 150, "创建需求"),
+            ("new", "development", "enter", 120, "研发启动"),
+            ("development", "uat_test", "enter", 78, "进入 UAT 测试"),
+            ("uat_test", "development", "reopen", 70, "对账金额精度问题"),
         ],
         "SB-1004": [
-            (None, "clarification", "enter", 160, "XL 架构需求立项"),
-            ("clarification", "development", "enter", 124, "多币种账本编码"),
-            ("development", "self_test", "enter", 96, "开发自测完成"),
-            ("self_test", "cross_test", "enter", 76, "提测进入交叉测试"),
-            ("cross_test", "development", "reopen", 62, "港币汇率四舍六入边界异常打回"),
-            ("development", "cross_test", "enter", 50, "修复后回归交叉测试"),
-            ("cross_test", "code_review", "enter", 40, "交叉测试通过进入代码评审"),
-            ("code_review", "code_review_fix", "enter", 36, "按评审意见优化事务隔离与尾差处理"),
-            (
-                "code_review_fix",
-                "cross_test",
-                "regression",
-                34,
-                "评审修改涉及核心账本，回归交叉测试",
-            ),
+            (None, "new", "enter", 160, "复杂需求立项"),
+            ("new", "tech_review", "enter", 145, "设计评审"),
+            ("tech_review", "development", "enter", 124, "多币种账本编码"),
         ],
         "SB-1009": [
-            (None, "clarification", "enter", 80, "风控回放方案评审"),
-            ("clarification", "development", "enter", 50, "开始编码"),
-            ("development", "cross_test", "enter", 30, "首次提测"),
-            ("cross_test", "development", "reopen", 16, "异步回放线程池阻塞主流程打回"),
+            (None, "tech_review", "enter", 80, "风控回放方案评审"),
+            ("tech_review", "development", "enter", 50, "开始编码"),
+            ("development", "uat_test", "enter", 30, "首次提测"),
+            ("uat_test", "development", "reopen", 16, "异步回放线程池阻塞"),
         ],
     }
     return {
@@ -148,190 +121,167 @@ def _build_mock_specs(ref_now: datetime) -> tuple[list[dict[str, Any]], list[Scr
             "release": week_monday + timedelta(days=25),
         },
     ]
-    versions.extend(
-        {"code": code, "name": name, "status": "active", "freeze": None, "release": None}
-        for code, name in (
-            ("v2.14.2", "支付对账临时修复"),
-            ("v2.99.0", "日常配置维护"),
-            ("v2.88.0", "关闭搁置池"),
-        )
-    )
     ver_map: dict[str, dict[str, Any]] = {str(v["code"]): v for v in versions}
     dev_by_acc = {d["account"]: d for d in MOCK_DEVELOPERS}
 
     # Examples across 15 developers and three unreleased monthly versions.
-    # - Covers all 8 stages, unassessed difficulty (None), external blocker, and unscheduled items
+    # - Covers all six stages, unassessed difficulty (None), external blocker, and unscheduled items
     raw_rows: list[tuple[Any, ...]] = [
         # --- v2.14.0 (frozen, 8 reqs) ---
         (
-            "SB-1001", "银联通道日终对账异步补单机制", "v2.14.0", "cross_test", "demo-dev-04",
-            "demo-dev-05", "L", 0, 3, 5, 96,
+            "SB-1001", "银联通道日终对账异步补单机制", "v2.14.0", "development", "demo-dev-04",
+            "demo-dev-05", "L", 0, 3, 96,
             "补齐银联通道 T+1 异步对账差异单自动补偿，支持幂等重跑与财务人工核销入口。",
             False, None,
         ),
         (
             "SB-1002", "清结算批次失败告警与自动熔断", "v2.14.0", "uat_test", "demo-dev-02",
-            "demo-dev-03", "M", 0, 2, 5, 18,
+            "demo-dev-03", "M", 0, 2, 18,
             "当连续 3 个结算分片失败时自动触发熔断并推送企业微信值班群。",
             False, None,
         ),
         (
             "SB-1003", "分账流水导出支持百万级异步切片", "v2.14.0", "development", "demo-dev-05",
-            "demo-dev-04", "M", 0, 3, 5, 10,
+            "demo-dev-04", "M", 0, 3, 10,
             "将财务分账导出改为流式 CSV 切片并上传对象存储，消除大导出 OOM。",
             False, None,
         ),
         (
-            "SB-1004", "多币种汇率实时结算核心账本重构", "v2.14.0", "cross_test", "demo-dev-06",
-            "demo-dev-07", "XL", 0, 3, 5, 34,
+            "SB-1004", "多币种汇率实时结算核心账本重构", "v2.14.0", "development", "demo-dev-06",
+            "demo-dev-07", "XL", 0, 3, 34,
             "统一美元/港币/欧元清分账本精度与汇率快照口径，涉及核心账务表结构与历史迁移。",
             False, None,
         ),
         (
-            "SB-1005", "商户手续费阶梯费率缓存一致性修复", "v2.14.0", "self_test", "demo-dev-07",
-            "demo-dev-06", "S", 1, 3, 5, 14,
+            "SB-1005", "商户手续费阶梯费率缓存一致性修复", "v2.14.0", "development", "demo-dev-07",
+            "demo-dev-06", "S", 1, 3, 14,
             "修复费率变更后多节点本地缓存短暂不一致问题，改用版本号广播失效。",
             False, None,
         ),
         (
-            "SB-1006", "退款原路退回异常单据人工重试台", "v2.14.0", "prd_release", "demo-dev-04",
-            "demo-dev-02", "S", 0, 2, 4, 22,
+            "SB-1006", "退款原路退回异常单据人工重试台", "v2.14.0", "completed", "demo-dev-04",
+            "demo-dev-02", "S", 0, 2, 22,
             "运营后台增加退款通道超时异常单批量重试与审计日志。",
             False, None,
         ),
         (
-            "SB-1007", "清算报表字段口径对齐与税率展示", "v2.14.0", "cross_test", "demo-dev-05",
-            "demo-dev-07", "XS", 0, 2, 5, 84,
+            "SB-1007", "清算报表字段口径对齐与税率展示", "v2.14.0", "development", "demo-dev-05",
+            "demo-dev-07", "XS", 0, 2, 84,
             "按最新财务模板调整清算月报中含税/不含税列展示与汇总逻辑。",
             False, None,
         ),
         (
-            "SB-1008", "通道回调验签证书平滑双版本轮换", "v2.14.0", "self_test", "demo-dev-02",
-            "demo-dev-04", "M", 1, 3, 5, 28,
+            "SB-1008", "通道回调验签证书平滑双版本轮换", "v2.14.0", "development", "demo-dev-02",
+            "demo-dev-04", "M", 1, 3, 28,
             "支持新旧两套国密证书并行验签，保障证书到期切换期间零交易中断。",
             False, None,
         ),
         # --- v2.15.0 (active, 10 reqs) ---
         (
             "SB-1009", "风控规则引擎支持灰度流量回放比对", "v2.15.0", "development", "demo-dev-04",
-            "demo-dev-08", "L", 3, 10, 14, 16,
+            "demo-dev-08", "L", 3, 10, 16,
             "在不拦截真实交易前提下并行回放新规则集，统计命中率与误杀差异。",
             False, None,
         ),
         (
-            "SB-1010", "高风险商户黑名单秒级生效广播", "v2.15.0", "code_review", "demo-dev-03",
-            "demo-dev-09", "M", 2, 9, 13, 20,
+            "SB-1010", "高风险商户黑名单秒级生效广播", "v2.15.0", "development", "demo-dev-03",
+            "demo-dev-09", "M", 2, 9, 20,
             "通过 Redis Pub/Sub 将风控人工拉黑事件在 1 秒内同步至全部网关实例。",
             False, None,
         ),
         (
-            "SB-1011", "订单状态机逆向取消并发锁优化", "v2.15.0", "cross_test", "demo-dev-08",
-            "demo-dev-10", "M", 1, 8, 12, 12,
+            "SB-1011", "订单状态机逆向取消并发锁优化", "v2.15.0", "development", "demo-dev-08",
+            "demo-dev-10", "M", 1, 8, 12,
             "解决用户支付回调与超时关单并发竞态导致的订单状态错乱问题。",
             False, None,
         ),
         (
-            "SB-1012", "风控特征中心实时聚合指标扩展", "v2.15.0", "clarification", "demo-dev-09",
-            "demo-dev-03", "L", 3, 11, 15, 168,
+            "SB-1012", "风控特征中心实时聚合指标扩展", "v2.15.0", "new", "demo-dev-09",
+            "demo-dev-03", "L", 3, 11, 168,
             "新增近 5 分钟同设备多商户交易频次与异地 IP 漂移特征，待数仓确认口径。",
             True, "等待数仓团队确认 5 分钟滑动窗口特征口径",
         ),
         (
-            "SB-1013", "订单详情页物流轨迹聚合查询提速", "v2.15.0", "self_test", "demo-dev-10",
-            "demo-dev-11", "S", 2, 7, 11, 9,
+            "SB-1013", "订单详情页物流轨迹聚合查询提速", "v2.15.0", "development", "demo-dev-10",
+            "demo-dev-11", "S", 2, 7, 9,
             "将串行物流接口调用改为并发聚合+短期缓存，P99 响应从 1.2s 降至 260ms。",
             False, None,
         ),
         (
-            "SB-1014", "大促峰值订单库分库分表路由迁移引擎", "v2.15.0", "code_review_fix",
-            "demo-dev-11", "demo-dev-12", "XL", 2, 12, 16, 40,
+            "SB-1014", "大促峰值订单库分库分表路由迁移引擎", "v2.15.0", "development",
+            "demo-dev-11", "demo-dev-12", "XL", 2, 12, 40,
             "构建订单主表双写校验与按商户尾号切流组件，需覆盖历史数据回填与回滚预案。",
             False, None,
         ),
         (
-            "SB-1015", "售后工单自动派单 SLA 超时升级", "v2.15.0", "code_review", "demo-dev-12",
-            "demo-dev-13", "S", 4, 10, 14, 19,
+            "SB-1015", "售后工单自动派单 SLA 超时升级", "v2.15.0", "development", "demo-dev-12",
+            "demo-dev-13", "S", 4, 10, 19,
             "工单超过 2 小时未响应自动升级至组长队列并记录 SLA 考核标记。",
             False, None,
         ),
         (
-            "SB-1016", "风控审批工作台批量通过与二次确认", "v2.15.0", "uat_test", "demo-dev-13",
-            "demo-dev-14", "XS", 1, 6, 10, 15,
+            "SB-1016", "风控审批工作台批量通过与二次确认", "v2.15.0", "uat_acceptance",
+            "demo-dev-13", "demo-dev-14", "XS", 1, 6, 15,
             "支持合规同学勾选批量放行低风险预警单，同时强制填写操作原因。",
             False, None,
         ),
         (
             "SB-1017", "订单发票红冲状态回写与 PDF 重生成", "v2.15.0",
-            "code_review_fix", "demo-dev-06",
-            "demo-dev-15", "M", 4, 11, 15, 24,
+            "development", "demo-dev-06",
+            "demo-dev-15", "M", 4, 11, 24,
             "对接税务平台红冲回调并自动更新发票下载链接，支持异常人工重拉。",
             False, None,
         ),
         (
-            "SB-1018", "网关限流阈值按租户等级动态下发", "v2.15.0", "self_test", "demo-dev-02",
-            "demo-dev-03", "M", 4, 10, 14, 31,
+            "SB-1018", "网关限流阈值按租户等级动态下发", "v2.15.0", "development", "demo-dev-02",
+            "demo-dev-03", "M", 4, 10, 31,
             "支持按 VIP/标准租户分级下发令牌桶配额，保障核心商户大促吞吐。",
             False, None,
         ),
         # --- v2.16.0 (planning, 7 reqs; includes unassessed & unscheduled examples) ---
         (
-            "SB-1019", "开放平台 OAuth2 客户端密钥自助轮换", "v2.16.0", "clarification",
-            "demo-dev-14", "demo-dev-13", None, None, None, None, 14,
+            "SB-1019", "开放平台 OAuth2 客户端密钥自助轮换", "v2.16.0", "tech_review",
+            "demo-dev-14", "demo-dev-13", None, None, None, 14,
             "允许外部开发者在控制台生成双密钥平滑过渡期，降低密钥泄漏处置成本。",
             False, None,
         ),
         (
-            "SB-1020", "Webhook 事件签名升级与失败退避重试", "v2.16.0", "clarification",
-            "demo-dev-15", "demo-dev-12", "M", 9, 17, 22, 192,
+            "SB-1020", "Webhook 事件签名升级与失败退避重试", "v2.16.0", "new",
+            "demo-dev-15", "demo-dev-12", "M", 9, 17, 192,
             "升级 HMAC-SHA256 防重放时间戳校验，并实现指数退避重试与死信排查页。",
             False, None,
         ),
         (
             "SB-1021", "开放 API 沙箱联调 Mock 控制台", "v2.16.0", "development", "demo-dev-01",
-            "demo-dev-02", "S", 8, 16, 21, 11,
+            "demo-dev-02", "S", 8, 16, 11,
             "为 ISV 提供免审核沙箱测试凭据与模拟支付回调触发器。",
             False, None,
         ),
         (
             "SB-1022", "自定义经营报表拖拽指标配置器", "v2.16.0", "development", "demo-dev-04",
-            "demo-dev-10", "L", 11, 19, 25, 26,
+            "demo-dev-10", "L", 11, 19, 26,
             "支持运营按维度自由组合 GMV、转化率、退款率指标并保存个人视图。",
             False, None,
         ),
         (
             "SB-1023", "商户对账单定时邮件推送与加密压缩", "v2.16.0", "development", "demo-dev-06",
-            "demo-dev-11", "S", 12, 19, 24, 17,
+            "demo-dev-11", "S", 12, 19, 17,
             "每日 08:00 向签约商户发送 ZIP 加密账单，密码由商户后台独立配置。",
             False, None,
         ),
         (
             "SB-1024", "开放平台调用量计量账单明细接口", "v2.16.0", "development", "demo-dev-08",
-            "demo-dev-09", "S", 10, 18, 23, 22,
+            "demo-dev-09", "S", 10, 18, 22,
             "按天汇总各应用 API 调用次数与超额计费明细，供计费中心拉取。",
             False, None,
         ),
         (
-            "SB-1025", "报表 SQL 查询超时保护与慢查询提示", "v2.16.0", "clarification",
-            "demo-dev-07", "demo-dev-14", None, None, None, None, 8,
+            "SB-1025", "报表 SQL 查询超时保护与慢查询提示", "v2.16.0", "new",
+            "demo-dev-07", "demo-dev-14", None, None, None, 8,
             "为经营报表增加 15 秒查询熔断与日期跨度提示，避免拖慢只读从库。",
             False, None,
         ),
     ]
-
-    raw_rows.extend([
-        (
-            "SB-1026", "补齐渠道限额校验", "v2.14.2", "development", "demo-dev-01",
-            "demo-dev-15", "S", 2, 3, 5, 4, "处理渠道额度边界。", False, None,
-        ),
-        (
-            "SB-1027", "更新对账配置项", "v2.99.0", "development", "demo-dev-01",
-            "demo-dev-15", "XS", 3, 4, 5, 4, "验证日常配置调整。", False, None,
-        ),
-        (
-            "SB-1028", "合并历史报表导出入口", "v2.88.0", "development", "demo-dev-01",
-            "demo-dev-15", None, None, None, None, 120, "搁置历史入口合并。", False, None,
-        ),
-    ])
 
     scraped: list[ScrapedRequirement] = []
     for (
@@ -344,7 +294,6 @@ def _build_mock_specs(ref_now: datetime) -> tuple[list[dict[str, Any]], list[Scr
         diff,
         start_off,
         test_off,
-        rel_off,
         dwell_hours,
         summary,
         is_blocked,
@@ -365,7 +314,8 @@ def _build_mock_specs(ref_now: datetime) -> tuple[list[dict[str, Any]], list[Scr
                 title=title,
                 summary=summary,
                 stage=stage,
-                stage_raw=stage,
+                stage_raw=STAGE_LABELS_ZH[stage],
+                is_completed_or_archived=stage == "completed",
                 version_code=v_code,
                 version_name=ver["name"],
                 version_status=ver["status"],
@@ -386,10 +336,7 @@ def _build_mock_specs(ref_now: datetime) -> tuple[list[dict[str, Any]], list[Scr
                 planned_test_date=(
                     week_monday + timedelta(days=test_off) if test_off is not None else None
                 ),
-                planned_release_date=(
-                    week_monday + timedelta(days=rel_off) if rel_off is not None else None
-                ),
-                actual_release_date=today if stage == "prd_release" else None,
+                actual_release_date=today if stage == "completed" else None,
                 difficulty=difficulty_val,
                 is_blocked=is_blocked,
                 blocker_reason=blocker_reason,
@@ -539,20 +486,22 @@ def enrich_mock_history_and_quality(db: Session, ref_now: datetime | None = None
             ("SB-1002", "uat", "P2", "告警卡片跳转链接缺少环境前缀", "open", False),
             ("SB-1003", "cross_test", "P1", "百万行导出超过 30 秒触发网关 504", "open", False),
             ("SB-1003", "cross_test", "P1", "空账单切片合并时报 NPE", "open", False),
-            ("SB-1003", "self_test", "P2", "CSV 含逗号商户名未转义双引号", "open", False),
+            ("SB-1003", "cross_test", "P2", "CSV 含逗号商户名未转义双引号", "open", False),
             ("SB-1004", "cross_test", "P0", "港币兑人民币尾差导致试算不平", "open", False),
             ("SB-1004", "cross_test", "P1", "汇率快照缓存失效期间降级失效", "open", False),
             ("SB-1004", "cross_test", "P2", "历史账本回刷未跳过归档分区", "in_progress", False),
-            ("SB-1005", "self_test", "P2", "阶梯费率临界值闭区间偏差", "open", False),
+            ("SB-1005", "cross_test", "P2", "阶梯费率临界值闭区间偏差", "open", False),
             ("SB-1006", "prod_7d", "P1", "灰度退款重试偶发重复扣手续费", "open", True),
             ("SB-1007", "cross_test", "P2", "清算月报含税列汇总尾差 0.01", "open", False),
-            ("SB-1008", "self_test", "P1", "国密 SM2 旧证书卸载窗口验签失败", "open", False),
+            ("SB-1008", "cross_test", "P1", "国密 SM2 旧证书卸载窗口验签失败", "open", False),
             ("SB-1008", "cross_test", "P2", "证书轮换健康检查指标未上报监控", "in_progress", False),
             ("SB-1009", "cross_test", "P1", "灰度回放异常未隔离导致主链路延迟", "open", False),
             ("SB-1011", "cross_test", "P1", "并发关单与支付回调乐观锁死循环", "open", False),
             ("SB-1011", "cross_test", "P2", "幂等表索引缺失导致全表扫描", "resolved", False),
-            ("SB-1014", "self_test", "P2", "双写比对任务增量游标断点续传异常", "open", False),
-            ("SB-1016", "uat", "P3", "批量审批确认弹窗未回显勾选条数", "closed", False),
+            ("SB-1014", "cross_test", "P2", "双写比对任务增量游标断点续传异常", "open", False),
+            ("SB-1016", "uat_test", "P3", "批量审批确认弹窗未回显勾选条数", "closed", False),
+            ("SB-1016", "uat_acceptance", "P3", "验收清单未显示处理结果", "open", False),
+            ("SB-1014", "code_review", "P2", "评审发现查询缺少稳定排序", "open", False),
         ]
 
         for idx, (ext_id, stage_found, sev, title, d_status, is_hotfix) in enumerate(defect_specs):
@@ -578,6 +527,21 @@ def enrich_mock_history_and_quality(db: Session, ref_now: datetime | None = None
                     else None,
                 )
             )
+
+        tag_specs: list[tuple[str, ReworkTagCode, str]] = [
+            ("SB-1001", "cross_test", "修正对账尾差"),
+            ("SB-1014", "code_review", "补齐排序边界"),
+            ("SB-1003", "uat_test", "修复导出超时"),
+            ("SB-1016", "uat_acceptance", "补齐验收回显"),
+        ]
+        for code, tag, note in tag_specs:
+            if (req := reqs_by_code.get(code)) is not None:
+                req.rework_tags_json = [*req.rework_tags_json, {
+                    "id": uuid5(NAMESPACE_OID, f"mock:{code}:{tag}").hex,
+                    "tag": tag,
+                    "recorded_at": (now - timedelta(hours=2)).isoformat(),
+                    "note": note,
+                }]
 
     # Seed non-coding collaboration credits if empty
     existing_credits = db.scalar(select(func.count(CollaborationCredit.id))) or 0
@@ -634,7 +598,7 @@ def enrich_mock_history_and_quality(db: Session, ref_now: datetime | None = None
                 "release_prep", "open", "P1", "demo-dev-07", "发布值班-赵明", 2.5, 3,
             ),
             (
-                "v2.15.0", "SB-1016", "风控审批批量放行 UAT 验收账号权限准备",
+                "v2.15.0", "SB-1016", "风控审批批量放行 UAT 测试账号权限准备",
                 "env_setup", "resolved", "P2", "demo-dev-13", "合规验收-孙宁", 1.5, 0,
             ),
             (
@@ -668,7 +632,7 @@ def enrich_mock_history_and_quality(db: Session, ref_now: datetime | None = None
                 requester_name=requester,
                 estimated_hours=hours,
                 planned_date=today + timedelta(days=day_off),
-                description=f"UAT 验收支持事项（提单方：{requester}）",
+                description=f"UAT 测试支持事项（提单方：{requester}）",
                 created_at=now - timedelta(hours=10),
                 updated_at=now - timedelta(hours=2),
                 resolved_at=(now - timedelta(hours=2)) if st == "resolved" else None,

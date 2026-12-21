@@ -8,7 +8,7 @@
 
 1. **一期产品定位**：面向 10–20 人研发团队（月均 10–40 需求、并行未发布月版本 ≤ 3），一期如实定位为 **「组长单机维护 + 站会投屏 + 本地只读/共享演进」** 的排期与风险工作台（服务默认仅监听 `127.0.0.1`，不冒充多人并发写入平台）。
 2. **零 Docker & 跨平台无管理员交付**：macOS 本地开发测试，Windows 10 x64 主机端**无管理员权限、禁用 PowerShell**运行（提供 `deveff.bat` CMD 与 `scripts/deveff.sh` Git Bash 双入口，支持免前端编译的 `serve-prebuilt` 与 SQLite 在线一致性备份 `backup-db`）。
-3. **精确 8 阶段流程 + UAT 测试支持工作项**：`clarification` → `development` → `self_test` → `cross_test` → `code_review` → `code_review_fix` → `uat_test` → `prd_release`，并独立追踪 `uat_support_items`。
+3. **精确 6 阶段流程与 UAT 测试支持工作项**。`new` → `tech_review` → `development` → `uat_test` → `uat_acceptance` → `completed`，生产部署中与生产验收中也归完成。另行追踪 `uat_support_items`。
 4. **零直连大模型，通过 ACP 只读沙箱对接本地 OpenCode**：所有 AI 能力均经 ACP (JSON-RPC 2.0 over stdio) 与 Windows 本地 `opencode acp` 通信，运行在独立隔离目录 `data/acp_sandbox/`（内含拒绝 `bash`/`edit`/`webfetch` 的 `opencode.json`）。
 5. **视图与可信安全边界**：
    - 启用 `TrustedHostMiddleware` 与本地 `Origin` 校验，阻断 DNS 重绑定与跨站请求；
@@ -85,7 +85,7 @@ flowchart LR
 
 ## 4. 核心数据表设计（14 张可移植表）
 
-所有表严格使用 SQLAlchemy 通用列类型（`Integer` / `String` / `Text` / `Float` / `Boolean` / `Date` / `DateTime` / `JSON`），严禁 PostgreSQL 专属类型；ORM 对应基础迁移 `20261216_0001` 和增量迁移 `20261217_0002`。迁移后使用 `alembic check` 验证模型与数据库一致。
+所有表使用 SQLAlchemy 通用列类型（`Integer` / `String` / `Text` / `Float` / `Boolean` / `Date` / `DateTime` / `JSON`）。唯一初始迁移 `20261218_0001` 一次创建 14 张业务表。迁移后使用 `alembic check` 验证模型与数据库一致。早期探路测试库切换到此基线时需重新建库，步骤见 Windows 快速指南。
 
 | 表名 | 职责 | 关键字段与约束 |
 | --- | --- | --- |
@@ -93,8 +93,8 @@ flowchart LR
 | `versions` | 版本主表 | `code` (unique idx), `name`, `status` (`planning`/`active`/`frozen`/`released`), `planned_freeze_date`, `planned_release_date`, `actual_release_date` |
 | `shenbing_mirror_items` | 神兵镜像账本 | 唯一外部单号、项目、原始和映射状态、主开发来源与人数、计划日期、来源完成和更新时间、动态检查与匹配水位、原始行和动态 JSON |
 | `sync_merge_candidates` | 待确认合并队列 | 同一镜像、类型唯一，记录新增、冲突或来源缺失，含结构化差异、源字段指纹和人工抑制指纹 |
-| `requirements` | 本地实际账本 | `source_kind`、`shenbing_mirror_id`、`local_code`； `external_id` (unique idx), `current_stage` (8 阶段), `owner_id`/`code_reviewer_id`/`cross_tester_id`, `planned_*_date`, **`initial_planned_*_date` (不可变计划基线)**, `actual_release_date`, `local_schedule_override`, `difficulty` (可空=`未评估`), `is_blocked`/`blocker_*`, `needs_regression`/`regression_done`, `reopen_count`, `row_version`, `is_archived` |
-| `requirement_stage_events` | **严格只追加（Append-Only）**流转事实表 | `requirement_id` (FK `RESTRICT`), `from_stage`, `to_stage`, `raw_stage`, `event_type` (`enter`/`reopen`/`regression`/`correction`/`exit`), `source`, `data_confidence`, `actor_id` (FK `RESTRICT`), `occurred_at`, `observed_at`, `source_occurred_at`, `note`；ORM 层拦截 `before_update`/`before_delete` |
+| `requirements` | 本地实际账本 | `source_kind`、`shenbing_mirror_id`、`local_code`、`external_id`（唯一索引）、`current_stage`（六阶段）、`owner_id`/`code_reviewer_id`/`cross_tester_id`、`planned_start_date`/`planned_test_date`、对应的不可变 `initial_planned_start_date`/`initial_planned_test_date`、`actual_release_date`、`local_schedule_override`、`difficulty`（可空即未评估）、`is_blocked`/`blocker_*`、`reopen_count`、`rework_tags_json`、`row_version`、`is_archived` |
+| `requirement_stage_events` | **严格只追加（Append-Only）**流转事实表 | `requirement_id`（FK `RESTRICT`）、`from_stage`、`to_stage`、`raw_stage`、`event_type`（含 `enter`/`reopen`/`correction`/`exit`）、`source`、`data_confidence`、`actor_id`（FK `RESTRICT`）、`occurred_at`、`observed_at`、`source_occurred_at`、`source_evidence`、`source_observation`、`note`。ORM 层拦截 `before_update`/`before_delete` |
 | `uat_support_items` | **UAT 测试支持工作项表** | `version_id`, `requirement_id` (校验与版本一致), `title`, `category`, `status`, `priority`, `assignee_id`, `requester_name`, `estimated_hours`, `planned_date`, `resolved_at` |
 | `ai_reports` | **周期模板与 ACP 总结报告表** | `report_type`, `title`, `period_start`, `period_end`, `version_id`, `provider`, `acp_session_id`, `status` (`completed`/`template_only`/`rejected_ethics`/`cancelled`/`failed`), `context_snapshot_json`, `content_markdown`, `error_message` |
 | `defects` | 返工与上线质量缺陷表 | `requirement_id` (FK `RESTRICT`), `version_id`, `stage_found`, `severity` (`P0`–`P3`), `title`, `reporter_id`, `assignee_id`, `status`, `is_hotfix`, `created_at`, `resolved_at` |
@@ -113,6 +113,8 @@ Playwright MCP 采集先更新神兵镜像。两套账本按可见 `#单号` 关
 - `source_occurred_at` 保存源动态证据。仅在动态与本次流转匹配且位于本地末次流转至采集或确认的有效时间内时沿用该值，否则按确认时刻生效。仅在稳定、包含完成项、无局部 plan 过滤的单项目全量查询中标记未返回项。
 
 历史完成项首次合入记作基线。迟到动态以追加证据事件补齐可信完成时间。报告统计周期发生增量，并使用生成时刻的风险快照。
+
+导入遇到倒序计划日期时，保留镜像原值，跳过本地两个计划日期并返回卡号和原因。源日期修复后恢复差异对比。本地手工排期和显式采纳日期仍严格校验。研发甘特图以计划提测或版本封板日为截止，进入 UAT 测试后释放研发容量。需求对外展示的计划上线日由所属版本提供。镜像保留计划开始、计划提测与源字段 `due_date`。
 
 ### 关于采集快照 Diff 与数据可信度
 神兵页面通常仅展示需求当前状态，采样式状态 Diff 只能记录「观测到的状态变化」（`observed_at`），无法精确还原两次同步之间的瞬时多次流转。系统在 `requirement_stage_events` 中同时保留 `occurred_at`、`observed_at` 与 `data_confidence`，并在第 0 周实机探测优先核查神兵详情页是否提供真实操作历史。

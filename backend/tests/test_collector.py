@@ -308,9 +308,9 @@ async def test_playwright_0087_xhr_index_response_body_and_zero_item_empty(
             },
         },
         "stage_mapping": {
-            "测试中": "cross_test",
+            "测试中": "development",
             "UAT测试中": "uat_test",
-            "代码评审修改中": "code_review_fix",
+            "代码评审修改中": "development",
         },
         "version_status_mapping": {"开发中": "active"},
     }
@@ -833,7 +833,8 @@ def test_stage_template_and_credential_log_are_context_specific() -> None:
         "stage_mapping"
     ]
     assert normalize_stage("待上线", mapping) is None
-    assert normalize_stage("生产验收中", mapping) is None
+    assert normalize_stage("生产验收中", mapping) == "completed"
+    assert normalize_stage("未完成", mapping) is None
     assert normalize_stage("UAT测试中", mapping) == "uat_test"
     assert sanitize_log_text("PLAYWRIGHT_MCP_EXTENSION_TOKEN=fixture-only") == (
         "PLAYWRIGHT_MCP_EXTENSION_TOKEN=[REDACTED]"
@@ -915,6 +916,7 @@ def test_local_selectors_auto_detect_project_and_respects_explicit_path(
     assert settings.resolved_selectors_path == local
     assert describe_selectors(settings) == {
         "file": local.name, "strategy": "api_fetch", "project_id": "9901",
+        "include_completed": None,
     }
     explicit = config_dir / "other.yaml"
     other_settings = Settings(shenbing_selectors_file=str(explicit))

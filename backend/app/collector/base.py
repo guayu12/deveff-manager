@@ -49,7 +49,6 @@ class ScrapedRequirement:
     cross_tester_employee_id: str | None = None
     planned_start_date: date | None = None
     planned_test_date: date | None = None
-    planned_release_date: date | None = None
     actual_release_date: date | None = None
     difficulty: DifficultyTier | None = None
     is_blocked: bool = False

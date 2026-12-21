@@ -18,12 +18,12 @@ cd backend && uv run pytest -v
 ```
 Verify key suites pass:
 - SQLite WAL pragmas, Alembic `upgrade head` + zero-diff `alembic check`, Append-Only ORM guard, and SQLite online backup test
-- Stage diff 8-stage transition classification (`forward`/`reopen`/`regression`), forward-exit auto-credits, `local_schedule_override`, and homonym identity protection
-- Calibrated hands-on WIP, cross-version & collab load, workday stall + blocker pause, nullable difficulty (`None`), neutral `repeat_reopen_review`, undated `unscheduled_items`, UAT credit lifecycle, and `expected_row_version` `409`
+- Stage diff 6-stage transition classification (`forward`/`reopen`/`correction`), 4-tag rework & defect collaboration credits, `local_schedule_override`, and homonym identity protection
+- Calibrated hands-on WIP (`development`), cross-version & collab load, workday stall + blocker pause, nullable difficulty (`None`), neutral `repeat_reopen_review`, version-derived `planned_release_date`, undated `unscheduled_items`, test/freeze Gantt cutoffs, UAT capacity release, UAT credit lifecycle, and `expected_row_version` `409`
 - Real `mcp>=2.0.0` stdio stub tests (`AUTH_REQUIRED` without `ExceptionGroup`, `@playwright/mcp@0.0.87` contract, redaction, `empty` on 0 items)
 - Isolated `data/acp_sandbox/` OpenCode ACP protocol tests, period-true reports (`template_only` / `rejected_ethics`), and server-verified manager token + CSRF checks
 
-- Dual-ledger timestamp monotonicity, stale decision and batch rollback tests, scoped missing detection, and destructive downgrade protection
+- Dual-ledger timestamp monotonicity, stale decision and batch rollback tests, scoped missing detection, dirty-date import and reconciliation, and single initial migration (`20261218_0001`) round-trip checks
 
 ## 2. Frontend Types, Lint, Tests & Production Build
 ```bash

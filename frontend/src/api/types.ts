@@ -1,12 +1,4 @@
-export type StageName =
-  | 'clarification'
-  | 'development'
-  | 'self_test'
-  | 'cross_test'
-  | 'code_review'
-  | 'code_review_fix'
-  | 'uat_test'
-  | 'prd_release';
+export type StageName = 'new' | 'tech_review' | 'development' | 'uat_test' | 'uat_acceptance' | 'completed';
 
 export type DifficultyTier = 'XS' | 'S' | 'M' | 'L' | 'XL';
 export type VersionStatus = 'planning' | 'active' | 'frozen' | 'released';
@@ -19,13 +11,33 @@ export const VERSION_KIND_LABELS: Record<VersionKind, string> = {
   closed_backlog: '关闭搁置池',
   other: '其他',
 };
-export type DefectStageFound =
-  | 'self_test'
-  | 'cross_test'
-  | 'uat'
-  | 'prod_7d'
-  | 'prod_14d'
-  | 'prod_30d';
+export type ReworkTagCode = 'cross_test' | 'code_review' | 'uat_test' | 'uat_acceptance';
+export type DefectStageFound = ReworkTagCode | 'prod_7d' | 'prod_14d' | 'prod_30d';
+
+export const REWORK_TAGS: Record<ReworkTagCode, string> = {
+  cross_test: '交叉测试',
+  code_review: '代码评审',
+  uat_test: 'UAT测试',
+  uat_acceptance: 'UAT验收',
+};
+
+export interface ReworkTagRecord {
+  id: string;
+  tag: ReworkTagCode;
+  recorded_at: string;
+  note: string;
+}
+
+export interface ReworkTags {
+  rework_tag_records?: ReworkTagRecord[];
+  rework_tag_counts?: Record<ReworkTagCode, number>;
+}
+
+export interface ReworkTagCreate {
+  tag: ReworkTagCode;
+  note?: string;
+  expected_row_version: number;
+}
 export type DefectSeverity = 'P0' | 'P1' | 'P2' | 'P3';
 export type DefectStatus = 'open' | 'in_progress' | 'resolved' | 'closed';
 export type SyncMode = string;
@@ -50,25 +62,16 @@ export type ReportStatus =
 export type AcpMode = 'mock_acp' | 'opencode_acp';
 
 export const STAGE_ORDER: StageName[] = [
-  'clarification',
-  'development',
-  'self_test',
-  'cross_test',
-  'code_review',
-  'code_review_fix',
-  'uat_test',
-  'prd_release',
+  'new', 'tech_review', 'development', 'uat_test', 'uat_acceptance', 'completed',
 ];
 
 export const STAGE_LABELS: Record<StageName, string> = {
-  clarification: '需求澄清',
-  development: '开发',
-  self_test: '开发自测',
-  cross_test: '交叉测试',
-  code_review: '代码评审',
-  code_review_fix: '评审修改',
-  uat_test: 'UAT测试',
-  prd_release: '生产上线',
+  new: '新建',
+  tech_review: '技术方案评审中',
+  development: '研发中',
+  uat_test: 'UAT测试中',
+  uat_acceptance: 'UAT验收中',
+  completed: '完成',
 };
 
 export const UAT_CATEGORY_LABELS: Record<UatSupportCategory, string> = {
@@ -216,7 +219,7 @@ export interface UatSupportPatchRequest {
   description?: string;
 }
 
-export interface WorkloadRequirementItem {
+export interface WorkloadRequirementItem extends ReworkTags {
   id: number;
   external_id: string;
   title: string;
@@ -232,8 +235,6 @@ export interface WorkloadRequirementItem {
   blocker_reason: string | null;
   blocker_next_action: string | null;
   blocker_next_check_date: string | null;
-  needs_regression: boolean;
-  regression_done: boolean;
   difficulty: DifficultyTier | null;
   difficulty_weight: number | null;
   xl_split_warning: boolean;
@@ -306,6 +307,7 @@ export interface ScheduleBarItem {
   start_date: string;
   test_date: string | null;
   end_date: string;
+  release_date?: string | null;
   is_date_inherited: boolean;
   has_overlap_conflict: boolean;
 }
@@ -324,6 +326,7 @@ export interface UnscheduledRequirementItem {
 export interface DeveloperScheduleRow {
   developer: DeveloperBrief;
   spanning_version_count: number;
+  released_to_uat_count?: number;
   has_parallel_version_conflict: boolean;
   conflict_pairs: string[];
   bars: ScheduleBarItem[];
@@ -373,7 +376,7 @@ export interface StageEventResponse {
   note: string | null;
 }
 
-export interface RequirementDetailResponse {
+export interface RequirementDetailResponse extends ReworkTags {
   source_kind: 'linked_shenbing' | 'local_only';
   local_code: string | null;
   shenbing_mirror_id: number | null;
@@ -401,7 +404,6 @@ export interface RequirementDetailResponse {
   planned_release_date: string | null;
   initial_planned_start_date?: string | null;
   initial_planned_test_date?: string | null;
-  initial_planned_release_date?: string | null;
   actual_release_date: string | null;
   local_schedule_override: boolean;
   difficulty: DifficultyTier | null;
@@ -412,8 +414,6 @@ export interface RequirementDetailResponse {
   blocker_reason: string | null;
   blocker_next_action: string | null;
   blocker_next_check_date: string | null;
-  needs_regression: boolean;
-  regression_done: boolean;
   reopen_count: number;
   repeat_reopen_review: boolean;
   row_version: number;
@@ -431,15 +431,12 @@ export interface RequirementPatchRequest {
   cross_tester_id?: number | null;
   planned_start_date?: string | null;
   planned_test_date?: string | null;
-  planned_release_date?: string | null;
   actual_release_date?: string | null;
   current_stage?: StageName;
   is_blocked?: boolean;
   blocker_reason?: string | null;
   blocker_next_action?: string | null;
   blocker_next_check_date?: string | null;
-  needs_regression?: boolean;
-  regression_done?: boolean;
   expected_row_version?: number;
   expected_stage?: StageName;
   note?: string;
@@ -464,6 +461,7 @@ export interface DefectCreateRequest {
 }
 
 export interface SyncRunResponse {
+  selector?: SelectorInfo | null;
   id: number;
   mode: SyncMode;
   status: SyncStatus;
@@ -478,8 +476,15 @@ export interface SyncRunResponse {
   error_message: string | null;
 }
 
+export interface SelectorInfo {
+  file: string | null;
+  strategy: string | null;
+  project_id: string | null;
+  include_completed?: boolean | null;
+}
+
 export interface SyncStatusResponse {
-  selector?: { file: string; strategy: string | null; project_id: string | null } | null;
+  selector?: SelectorInfo | null;
   latest_run: SyncRunResponse | null;
   recent_runs: SyncRunResponse[];
   auth_required: boolean;
@@ -546,7 +551,7 @@ export interface AiReportResponse {
 
 export type MirrorField =
   | 'current_stage' | 'version_code' | 'owner'
-  | 'planned_start_date' | 'planned_test_date' | 'planned_release_date';
+  | 'planned_start_date' | 'planned_test_date';
 
 export type MergeAction =
   | 'import_as_new' | 'link_existing' | 'apply_mirror' | 'keep_local'
@@ -555,6 +560,7 @@ export type MergeAction =
 export interface MirrorSummary {
   raw_stage: string;
   mapped_stage: StageName | null;
+  plan_date_warning?: string | null;
   owner_name: string | null;
   version_code: string | null;
   last_synced_at: string;
@@ -586,7 +592,6 @@ export interface MirrorItem extends Omit<MirrorSummary, 'has_pending_conflict'> 
   due_date: string | null;
   planned_start_date: string | null;
   planned_test_date: string | null;
-  planned_release_date: string | null;
   is_completed_or_archived: boolean;
   source_url: string | null;
   sync_state: 'active' | 'missing_from_latest';
@@ -640,6 +645,19 @@ export interface MergeCandidate {
   expected_local_row_version: number | null;
   resolved_at: string | null;
   resolved_note: string;
+  plan_date_skipped_warning?: string | null;
+}
+
+export interface SkippedPlanDates {
+  candidate_id: number;
+  external_id: string;
+  title: string;
+  warning: string;
+}
+
+export interface MergeBatchResponse {
+  resolved_count: number;
+  plan_dates_skipped_items: SkippedPlanDates[];
 }
 
 export interface LocalRequirementChoice {
@@ -693,7 +711,6 @@ export interface LocalRequirementCreate {
   difficulty: DifficultyTier | null;
   planned_start_date: string | null;
   planned_test_date: string | null;
-  planned_release_date: string | null;
 }
 
 export interface MirrorLinkRequest {
@@ -718,6 +735,6 @@ export interface VersionBrief {
 
 export type VersionCreate = Pick<VersionBrief, 'name' | 'code'> & { version_kind?: VersionKind };
 
-export type VersionPatch = Partial<Pick<VersionBrief, 'status' | 'version_kind' | 'planned_release_date'>> & {
+export type VersionPatch = Partial<Pick<VersionBrief, 'status' | 'version_kind' | 'planned_freeze_date' | 'planned_release_date'>> & {
   expected_updated_at?: string;
 };

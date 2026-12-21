@@ -9,12 +9,12 @@
 **核心目标**：零 Docker 本地单机运行（组长维护 + 站会投屏），确保数据安全、协议真实可用、告警低噪、Windows 非管理员可跑通。
 
 - **Wave 1（已完成）**：
-  - 12 张可移植表 + 单一干净迁移 `20261216_0001`（`alembic check` 零差异）+ Append-Only 硬保护 + SQLite Online Backup API（`backup-db`）；
+  - 14 张可移植业务表、单一初始迁移 `20261218_0001`（`alembic check` 零差异）、Append-Only 硬保护及 SQLite Online Backup API（`backup-db`）；
   - Mock 演示库（`data/deveff_mock.db`）与真实业务库物理隔离，真实模式默认关闭 Mock 写入；
   - 对齐离线套件 `@playwright/mcp@0.0.87` 真实工具契约（`### Result` 解析、`index` + `part="response-body"`、分号 `--allowed-origins`、`--codegen none`、`--redact-url-params`、`--background`）、修复 `mcp==2.3.0` `ExceptionGroup` SSO 分类、统一全链路脱敏；
   - OpenCode ACP 独立只读沙箱（`data/acp_sandbox/opencode.json`）、stderr 消费与总截止时间、Windows 进程树清理、按北京时间生成周期报告、可选润色与服务端反异化审核；
   - 镜像采集后的本地账本更新通过人工 Diff 预览确认；
-  - 校准 8 阶段转移矩阵（含 `code_review_fix` 回归标记）、分阶段工作日停滞 + 外部阻塞暂停、动手 WIP 与协同负荷分离、视图 A 个人卡去除个人负向计数、难度默认「未评估」、甘特图「待排期」区；
+  - 六阶段与神兵对齐，新增四类返工标签和版本封板、上线日快捷编辑。进 UAT 释放研发容量，保留工作日停滞、外部阻塞暂停和甘特图「待排期」区。
   - 修复 `deveff.bat` / `scripts/deveff.sh`（关闭 Windows `--reload`、去掉 `set X=Y &&` 缺陷与延迟展开、新增 `serve-prebuilt` 与 `backup-db`）。
 - **第 0 周 Windows 实机半天探测（进入 Wave 2 前置门禁）**：
   1. 验证目标机 Chrome 能否加载未打包扩展并附着调试器；
@@ -39,7 +39,7 @@
 **进入条件**：Phase 1.5 连续稳定运行 4 周，组长日均维护时间 ≤ 10 分钟。
 - **内网共享部署 + 真实身份鉴权**（提前至 Phase 2 首项，履行团队透明承诺）；
 - **Git Commit / MR 关联**：利用 `.githooks/commit-msg` 的 `[SB-xxxx]` 单号，分析评审等待时长与代码翻新率；
-- **八阶段流效率（Flow Efficiency）分析**：视图 B 呈现等待与加工耗时热力图；
+- **六阶段流效率（Flow Efficiency）分析**。视图 B 呈现等待与加工耗时热力图。
 - **DORA 部署返工率（$R = U / D$）与 BadCase 复盘库**：在具备完整生产部署流水与发布事实时正式开启展示；
 - **按需切换内网 PostgreSQL**（执行真实 PG 迁移与时区/序列验收）。
 

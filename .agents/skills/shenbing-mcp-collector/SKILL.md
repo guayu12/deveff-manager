@@ -37,14 +37,15 @@ Do **not** force closing daily Chrome or creating a separate `--user-data-dir` p
    ```
 4. Optional fallback only when pure CDP attachment is needed: `MCP_MODE=cdp_endpoint` (`http://127.0.0.1:9222`) or `MCP_MODE=persistent_profile`.
 
-## 3. Capture Snapshot & Configure 8-Stage Mapping
+## 3. Capture Snapshot & Configure 6-Stage Mapping
 1. Run `deveff.bat inspect-snapshot "<SHENBING_LIST_URL>"` (Windows CMD) or `bash scripts/deveff.sh inspect-snapshot "<SHENBING_LIST_URL>"` (Git Bash).
-2. Copy `backend/config/shenbing_selectors.example.yaml` to `backend/config/shenbing_selectors.yaml` (gitignored) and map `extraction.api_fetch`, `xhr` and `dom_evaluate` and `stage_mapping` onto the exact 8 stages:
-   `clarification` -> `development` -> `self_test` -> `cross_test` -> `code_review` -> `code_review_fix` -> `uat_test` -> `prd_release`.
-3. Note: unknown statuses return `None` (never fall back to `clarification`), `0` extracted items returns `status="empty"`, and demo seeding (`seed-mock`) writes strictly to isolated `data/deveff_mock.db`.
+2. Copy `backend/config/shenbing_selectors.example.yaml` to `backend/config/shenbing_selectors.yaml` (gitignored) and map `extraction.api_fetch`, `xhr` and `dom_evaluate` and `stage_mapping` onto the exact 6 Shenbing-aligned stages:
+   `new` -> `tech_review` -> `development` -> `uat_test` -> `uat_acceptance` -> `completed` (mapping Shenbing `生产部署中`/`生产验收中`/`完成` strictly by exact match to `completed`).
+3. Note: unknown statuses return `None` (never fall back to `new`), `0` extracted items returns `status="empty"`, and demo seeding (`seed-mock`) writes strictly to isolated `data/deveff_mock.db`.
 
 4. Preserve business fields verbatim. Use the visible `#number` to associate the ledgers, and keep `source_internal_id` for activity lookups.
-5. Separate pagination completion from whole-project coverage. Require a single project, completed-item coverage, stable totals and no local plan filter before marking omissions.
+5. Map `UAT验收中` to `uat_acceptance`. Treat source `UAT测试中` (`uat_test`) as compatible with local `uat_acceptance` while still reporting real source changes (`development` rework or `completed`). Show the configured completed-item range in sync status.
+6. Separate pagination completion from whole-project coverage. Require a single project, completed-item coverage, stable totals and no local plan filter before marking omissions.
 
 ## 4. Validate
 ```bash

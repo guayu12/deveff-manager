@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -25,8 +27,14 @@ def list_versions(db: Session = Depends(get_db)) -> list[VersionBrief]:
     return [VersionBrief.model_validate(v) for v in versions]
 
 
+def _validate_schedule(freeze: date | None, release: date | None) -> None:
+    if freeze and release and freeze > release:
+        raise HTTPException(422, f"计划封板 {freeze} 晚于 计划上线 {release}。")
+
+
 @router.post("", status_code=201, dependencies=[Depends(verify_local_mutation_origin)])
 def create_version(payload: VersionCreate, db: Session = Depends(get_db)) -> VersionBrief:
+    _validate_schedule(payload.planned_freeze_date, payload.planned_release_date)
     kind, prefix = classify_version_code(payload.code)
     version = Version(
         **payload.model_dump(exclude={"version_kind"}),
@@ -55,6 +63,11 @@ def patch_version(
         ):
             raise HTTPException(409, "版本已变化，请刷新后重新确认。")
         changes = payload.model_dump(exclude_unset=True, exclude={"expected_updated_at"})
+        if {"planned_freeze_date", "planned_release_date"} & changes.keys():
+            _validate_schedule(
+                changes.get("planned_freeze_date", version.planned_freeze_date),
+                changes.get("planned_release_date", version.planned_release_date),
+            )
         for field, value in changes.items():
             setattr(version, field, value)
         if changes:

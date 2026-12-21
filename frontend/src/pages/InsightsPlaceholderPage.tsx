@@ -3,11 +3,11 @@ import { Activity, BookOpenCheck, Lock, ShieldCheck, Users2 } from 'lucide-react
 const ROADMAP_MODULES = [
   {
     phase: 'Phase 2 · 团队流程透明复盘',
-    title: '八阶段耗时与等待卡点热力图（Flow Efficiency）',
+    title: '六阶段耗时与等待卡点热力图（Flow Efficiency）',
     icon: Activity,
     visibility: '团队可见',
     description:
-      '基于 append-only `requirement_stage_events` 与 Git MR 评审事件，区分“有效加工时间”与“排队等待时间”，定位需求澄清、交叉测试、代码评审或 UAT 验收环节的系统性瓶颈。',
+      '依据只追加的阶段事件与 Git MR 评审记录，分析技术方案评审、研发、UAT测试和UAT验收中的等待时间。',
   },
   {
     phase: 'Phase 2 · 质量护栏与复盘',

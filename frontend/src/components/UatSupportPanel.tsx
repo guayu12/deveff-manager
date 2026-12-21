@@ -129,7 +129,7 @@ export function UatSupportPanel({
             minLength={2}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="例如：v2.14 银联 UAT 验收仿真造数与异常日志排查"
+            placeholder="例如：v2.14 银联 UAT 测试仿真造数与异常日志排查"
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs md:col-span-3"
           />
 

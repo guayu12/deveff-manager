@@ -104,6 +104,7 @@ export function WorkbenchPage() {
         onSelectVersion={setSelectedVersionId}
         versionChangePending={patchVersion.isPending}
         versionChangeError={patchVersion.error?.message}
+        onSaveVersionSchedule={(id, payload) => patchVersion.mutateAsync({ id, payload })}
         onChangeVersionStatus={(version, status) => patchVersion.mutate({
           id: version.id, payload: { status, expected_updated_at: version.updated_at },
         }, { onSuccess: () => {
@@ -216,12 +217,12 @@ export function WorkbenchPage() {
               <div className="flex items-center gap-1">
                 <Filter className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                 <select
-                  aria-label="按八阶段筛选"
+                  aria-label="按阶段筛选"
                   value={selectedStage}
                   onChange={(e) => setSelectedStage(e.target.value as StageName | '')}
                   className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
                 >
-                  <option value="">全部八阶段</option>
+                  <option value="">全部阶段</option>
                   {STAGE_ORDER.map((s) => (
                     <option key={s} value={s}>
                       {STAGE_LABELS[s]}

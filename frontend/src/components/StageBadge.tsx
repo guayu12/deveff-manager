@@ -1,14 +1,12 @@
 import { STAGE_LABELS, type DifficultyTier, type StageName } from '../api/types';
 
 const STAGE_STYLES: Record<StageName, string> = {
-  clarification: 'bg-slate-100 text-slate-700 ring-slate-300/80',
+  new: 'bg-slate-100 text-slate-700 ring-slate-300/80',
   development: 'bg-sky-50 text-sky-700 ring-sky-300/80',
-  self_test: 'bg-violet-50 text-violet-700 ring-violet-300/80',
-  cross_test: 'bg-amber-50 text-amber-800 ring-amber-300/80',
-  code_review: 'bg-cyan-50 text-cyan-800 ring-cyan-300/80',
-  code_review_fix: 'bg-fuchsia-50 text-fuchsia-800 ring-fuchsia-300/80',
+  tech_review: 'bg-violet-50 text-violet-700 ring-violet-300/80',
   uat_test: 'bg-indigo-50 text-indigo-800 ring-indigo-300/80',
-  prd_release: 'bg-emerald-50 text-emerald-700 ring-emerald-300/80',
+  uat_acceptance: 'bg-teal-50 text-teal-800 ring-teal-300/80',
+  completed: 'bg-emerald-50 text-emerald-700 ring-emerald-300/80',
 };
 
 const DIFFICULTY_STYLES: Record<DifficultyTier, string> = {

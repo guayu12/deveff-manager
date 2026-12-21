@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ApiError } from '../api/client';
 import { useMergeQueue, useResolveMerge, useResolveMergeBatch } from '../api/hooks';
-import { STAGE_LABELS, type LocalRequirementChoice, type MergeAction, type MergeCandidate, type MirrorField, type MergeResolve, type MergeValue, type StageName } from '../api/types';
+import { STAGE_LABELS, type LocalRequirementChoice, type MergeAction, type MergeCandidate, type MirrorField, type MergeResolve, type MergeValue, type SkippedPlanDates, type StageName } from '../api/types';
 import { WorkbenchDialog } from './WorkbenchDialog';
 
 const groups = [
@@ -9,6 +9,10 @@ const groups = [
   ['missing_from_source', '神兵未返回（可能已完结或归档）'],
 ] as const;
 const button = 'rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-50';
+const planDates = [
+  ['planned_start_date', '计划开始'],
+  ['planned_test_date', '计划提测'],
+] as const;
 
 function displayValue(value: MergeValue, field: MirrorField | 'needs_manual_stage') {
   if (value === null) return '—';
@@ -41,6 +45,11 @@ function MergeCard({ item, locals, onResolve, disabled }: {
 
   return (
     <article className="space-y-3 rounded-lg border border-slate-200 p-3">
+      {item.candidate_type === 'new_item' && item.mirror.plan_date_warning && (
+        <p className="rounded-md bg-amber-100 px-2 py-1.5 text-xs text-amber-950">
+          {item.mirror.plan_date_warning}。导入时将跳过异常计划日期，保留神兵镜像对照，请导入后在本地补正排期。
+        </p>
+      )}
       <div>
         <h4 className="font-medium">{item.mirror.external_id} · {item.mirror.title}</h4>
         <p className="text-xs text-slate-600">{item.mirror.raw_stage || '阶段未标注'} · {item.mirror.version_code ?? '版本未标注'}</p>
@@ -58,6 +67,13 @@ function MergeCard({ item, locals, onResolve, disabled }: {
         {item.needs_manual_stage && <p className="text-xs text-amber-800">来源阶段待人工核对。</p>}
         {item.mirror.activity_sync_error && <p className="text-xs text-amber-800">动态待补采或核对。</p>}
       </div>
+      {item.candidate_type === 'new_item' && (
+        <dl className="grid grid-cols-2 gap-2 text-xs text-slate-600">
+          {planDates.map(([key, label]) => (
+            <div key={key}><dt>{label}</dt><dd className="font-medium">{item.mirror[key] ?? '—'}</dd></div>
+          ))}
+        </dl>
+      )}
       {item.candidate_type === 'field_conflict' && (
         <>
           <div className="overflow-x-auto">
@@ -169,6 +185,7 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
   const items = query.data?.items ?? [];
   const [resetCount, setResetCount] = useState(0);
   const [conflict, setConflict] = useState<string>();
+  const [skippedDates, setSkippedDates] = useState<SkippedPlanDates[]>([]);
   const [selected, setSelected] = useState(new Map<number, Selection>());
   const [selectionChanged, setSelectionChanged] = useState(false);
   const currentSelections = new Map(items.filter(isImportable).flatMap((item) => {
@@ -181,6 +198,10 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
   }
   const [showHistory, setShowHistory] = useState(false);
   const disabled = single.isPending || batch.isPending || query.isFetching || query.isError;
+  const rememberSkippedDates = (items: SkippedPlanDates[] = []) => {
+    if (!items.length) return;
+    setSkippedDates((previous) => [...previous, ...items]);
+  };
   const handleError = async (error: Error) => {
     if (error instanceof ApiError && error.status === 409) {
       setConflict(`${error.message} 已清空选择，请核对最新数据后重新确认。`);
@@ -212,7 +233,10 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
           decision_token: decision.decision_token, expected_local_row_version: decision.local_row_version,
         }]]
         : [])),
-    }, { onError: handleError, onSuccess: () => setSelected(new Map()) });
+    }, { onError: handleError, onSuccess: (result) => {
+      rememberSkippedDates(result.plan_dates_skipped_items);
+      setSelected(new Map());
+    } });
   };
   const newItems = items.filter((item) => item.candidate_type === 'new_item');
   const active = newItems.filter((item) => !item.is_historical);
@@ -223,7 +247,16 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
       onResolve={(id, payload) => {
         setConflict(undefined);
         batch.reset();
-        single.mutate({ id, payload }, { onError: handleError });
+        single.mutate({ id, payload }, { onError: handleError, onSuccess: (result) => {
+          if (result.plan_date_skipped_warning) {
+            rememberSkippedDates([{
+              candidate_id: result.id,
+              external_id: result.mirror.external_id,
+              title: result.mirror.title,
+              warning: result.plan_date_skipped_warning,
+            }]);
+          }
+        } });
       }} />
   );
   const renderNewItems = (rows: MergeCandidate[]) => {
@@ -268,6 +301,19 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
   const error = query.error ?? single.error ?? batch.error;
   return (
     <WorkbenchDialog title="待合并确认" onClose={onClose} wide closeDisabled={single.isPending || batch.isPending}>
+      {!!skippedDates.length && (
+        <div role="status" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+          <div className="flex items-start justify-between gap-2">
+            <p>以下需求已导入，计划日期已跳过。请在本地需求抽屉补正排期。</p>
+            <button type="button" className={button} onClick={() => setSkippedDates([])}>关闭提示</button>
+          </div>
+          <ul className="list-disc space-y-1 pl-5">
+            {skippedDates.map((item) => (
+              <li key={item.candidate_id}>{item.external_id}（{item.title}）：{item.warning}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {(conflict || error) && <p role="alert" className="text-sm text-rose-700">{conflict ?? error?.message}</p>}
       {conflict && query.error && <p role="alert" className="text-sm text-rose-700">{query.error.message}</p>}
       {selectionChanged && (

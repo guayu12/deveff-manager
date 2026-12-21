@@ -1,8 +1,8 @@
 ---
 name: metrics-and-api
 description: >-
-  Implement or modify 8-stage workflow calculations, UAT test support work items, Wave 1 calibrated workday
-  alert thresholds, scheduling matrices, defect/rework tracking, and FastAPI REST endpoints with strict
+  Implement or modify 6-stage Shenbing-aligned workflow calculations, UAT test support work items, Wave 1 calibrated workday
+  alert thresholds, scheduling matrices, 4-tag rework & defect tracking, and FastAPI REST endpoints with strict
   Pydantic v2 contracts and anti-gaming guardrails.
 ---
 
@@ -12,20 +12,20 @@ Follow this procedure when adding or updating domain logic in `backend/app/servi
 
 ## 1. Verify Domain Formulas Against `docs/`
 Before writing code, cross-check `docs/metrics-and-gsm.md` and `docs/difficulty-and-evaluation.md`:
-- **8 Canonical Stages (exact order)**: `clarification` -> `development` -> `self_test` -> `cross_test` -> `code_review` -> `code_review_fix` -> `uat_test` -> `prd_release`.
-- **Explicit Transition Classification**: `classify_stage_transition()` differentiates `forward`, `reopen`, `regression` (`code_review_fix -> cross_test` when `needs_regression=True`), and `manual_adjust`. Forward exits from `cross_test` / `code_review` auto-record `CollaborationCredit`.
+- **6 Canonical Stages (exact Shenbing-aligned order)**: `new` -> `tech_review` -> `development` -> `uat_test` -> `uat_acceptance` -> `completed` (Shenbing `生产部署中`/`生产验收中`/`完成` all map to `completed`).
+- **Explicit Transition Classification & 4-Tag Rework**: `classify_stage_transition()` differentiates `forward`, `reopen` (any backward transition), and `correction`. Requirement-level rework tags & defect discovery stages cover `cross_test`, `code_review`, `uat_test`, and `uat_acceptance` (plus post-release `prod_7d`/`prod_14d`/`prod_30d` defects). Reported defects in `cross_test` / `code_review` record collaboration credit.
 - **UAT Test Support Work Items**: Tracked in `uat_support_items` (`env_setup`, `qa_consult`, `issue_triage`, `release_prep`). Validate requirement/version match, compute KPI counts before status filtering, and award/reconcile `CollaborationCredit` ONLY when `status == "resolved"` (invalidate on reopen).
 - **Nullable Difficulty Tiers**: `None` (`未评估`, default — NEVER coerce to `"S"`), `XS=0.5`, `S=1.0`, `M=1.8`, `L=3.0`, `XL=5.0` (`xl_split_warning=True` when `XL`).
 - **Parallel Version Cap**: Flag a warning if unreleased (`planning`/`active`/`frozen`) monthly versions exceed `3`.
 - **Calibrated Overload & Collaboration Load**:
-  - Hands-on active WIP counts ONLY `development`, `self_test`, `code_review_fix` (`> 2` triggers `is_overloaded`).
-  - Independent `cross_version_warning` when spanning `>= 3` unreleased versions.
-  - Active collaboration load counts items currently in `code_review` / `cross_test` plus open UAT support hours.
+  - Hands-on active WIP counts ONLY `development` (`> 2` triggers `is_overloaded`).
+  - Independent `cross_version_warning` when spanning `>= 3` unreleased versions in pre-UAT stages.
+  - Active collaboration load counts pre-UAT requirements assigned for `code_review` / `cross_test` plus open UAT support hours.
 - **Stage-Specific Workday Stall & Blocker Pause (`Asia/Shanghai` Mon–Fri)**:
   - Compute `stage_dwell_workdays` excluding Sat/Sun; compare against stage-specific thresholds (`development` adapts by difficulty tier).
   - Pause stall alerts when `is_blocked=True` until `blocker_next_check_date` passes.
-- **Neutral Repeat-Reopen Flag**: `repeat_reopen_review=True` when `>= 2` cross-test reopens occur within a rolling 72-hour window (requirement-level ONLY; never shown as a personal total on View A cards).
-- **Version Risk & Schedule**: Surface `p0_p1_open_defects`, `uat_passed_count`, and open defects/dev `> 3.0`; place undated requirements into `unscheduled_items` (never fabricate 7-day bars); protect `initial_planned_*_date` and `local_schedule_override`; require `expected_row_version` optimistic locking (`409 Conflict`).
+- **Neutral Repeat-Reopen Flag**: `repeat_reopen_review=True` when `>= 2` `reopen` events occur within a 24-hour burst in the rolling 72-hour window (requirement-level ONLY; never shown as a personal total on View A cards).
+- **Version-Driven Release Date & Schedule**: Surface `p0_p1_open_defects`, `uat_passed_count` (`completed`), and open defects/dev `> 3.0`; derive every requirement's `planned_release_date` solely from its owning `Version.planned_release_date`; place undated requirements into `unscheduled_items` (never fabricate 7-day bars); protect `initial_planned_*_date` and `local_schedule_override`; require `expected_row_version` optimistic locking (`409 Conflict`). Use `planned_test_date` or version `planned_freeze_date` for Gantt bars, release dev capacity at `uat_test`/`uat_acceptance`/`completed`, and keep UAT support in its own workload. Import dirty `start > test` dates into the mirror and skip local plan dates with visible card-level warnings; validate manual edits strictly.
 
 ## 2. Check Anti-Gaming & Role Boundaries
 - Never add an API endpoint or query parameter that sorts or ranks developers by personal efficiency score.

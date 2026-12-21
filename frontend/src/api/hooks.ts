@@ -5,6 +5,7 @@ import type {
   DefectCreateRequest,
   DefectStatus,
   RequirementPatchRequest,
+  ReworkTagCreate,
   MergeResolve,
   MirrorLinkRequest,
   StageName,
@@ -289,6 +290,23 @@ export function usePatchVersion() {
   const refresh = useRefreshLedger();
   return useMutation({
     mutationFn: ({ id, payload }: { id: number; payload: VersionPatch }) => api.patchVersion(id, payload),
+    onSuccess: refresh,
+    onError: (error) => error instanceof ApiError && error.status === 409 ? refresh() : undefined,
+  });
+}
+
+export function useRecordReworkTag() {
+  const client = useQueryClient();
+  const refresh = () => Promise.all([
+    client.invalidateQueries({ queryKey: ['requirements'] }),
+    client.invalidateQueries({ queryKey: ['workbench'] }),
+  ]);
+  return useMutation({
+    mutationFn: (action: { id: number } & (
+      { payload: ReworkTagCreate } | { recordId: string; rowVersion: number }
+    )) => 'payload' in action
+      ? api.addReworkTag(action.id, action.payload)
+      : api.undoReworkTag(action.id, action.recordId, action.rowVersion),
     onSuccess: refresh,
     onError: (error) => error instanceof ApiError && error.status === 409 ? refresh() : undefined,
   });

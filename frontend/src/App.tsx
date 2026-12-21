@@ -27,7 +27,7 @@ export function App() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-500">
-                八阶段研发协同 + UAT 支持 · SQLite WAL + MCP + OpenCode ACP
+                六阶段研发协同 + UAT 支持 · SQLite WAL + MCP + OpenCode ACP
               </p>
             </div>
           </div>

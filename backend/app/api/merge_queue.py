@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import Literal
+from collections.abc import Callable, Coroutine, Iterator
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, selectinload
+from starlette.responses import Response
 
 from app.core.database import begin_immediate_if_sqlite, get_db
 from app.core.version_utils import classify_version_code
@@ -14,12 +18,14 @@ from app.models import Requirement, ShenbingMirrorItem, SyncMergeCandidate, Vers
 from app.schemas import (
     LocalRequirementChoice,
     MergeBatchResolve,
+    MergeBatchResponse,
     MergeCandidateResponse,
     MergeDecisionVersion,
     MergeLocalSummary,
     MergeQueueResponse,
     MergeResolve,
     MirrorItemResponse,
+    SkippedPlanDates,
 )
 from app.services.mirror_merge_service import (
     MergeConflict,
@@ -29,9 +35,34 @@ from app.services.mirror_merge_service import (
     reconcile_mirror_with_workbench,
     resolve_candidate,
 )
-from app.services.stage_diff_service import InvalidPlanDates, InvalidStageTimeline
+from app.services.stage_diff_service import (
+    InvalidPlanDates,
+    InvalidStageTimeline,
+    describe_plan_date_order_issue,
+)
 
-router = APIRouter(tags=["mirror-ledger"])
+
+class MergeQueueRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                invalid_json = (
+                    self.path.startswith("/merge-queue/") and request.method == "POST"
+                    and any(error["type"] == "json_invalid" for error in exc.errors())
+                )
+                if self.path != "/merge-queue" and not invalid_json:
+                    raise
+                # Query errors have no candidate. Malformed JSON fails before dependency injection.
+                raise _merge_validation_error(request, exc) from exc
+
+        return handle
+
+
+router = APIRouter(tags=["mirror-ledger"], route_class=MergeQueueRoute)
 
 
 @router.get("/merge-queue/summary")
@@ -103,8 +134,89 @@ def _locked_candidates(db: Session, ids: set[int]) -> dict[int, SyncMergeCandida
     }
 
 
-def _conflict(ids: set[int], message: str = "待确认项已变化，请刷新并重新确认。") -> HTTPException:
-    return HTTPException(409, {"message": message, "candidate_ids": sorted(ids)})
+def _merge_error(
+    db: Session | None,
+    status_code: int,
+    ids: set[int],
+    message: str = "待确认项已变化，请刷新并重新确认。",
+    *,
+    reasons: dict[int, list[str]] | None = None,
+    general_errors: list[str] | None = None,
+) -> HTTPException:
+    items = {
+        candidate_id: (external_id, title)
+        for candidate_id, external_id, title in db.execute(
+            select(SyncMergeCandidate.id, ShenbingMirrorItem.external_id, ShenbingMirrorItem.title)
+            .join(SyncMergeCandidate.mirror)
+            .where(SyncMergeCandidate.id.in_(ids))
+        )
+    } if db is not None and ids else {}
+    detail: dict[str, Any] = {
+        "message": message,
+        "candidate_ids": sorted(ids),
+        "offending_items": [
+            {
+                "candidate_id": candidate_id,
+                "external_id": items[candidate_id][0] if candidate_id in items else None,
+                "title": items[candidate_id][1] if candidate_id in items else None,
+                "reason": "；".join(reasons[candidate_id])
+                if reasons and candidate_id in reasons else message,
+            }
+            for candidate_id in sorted(ids)
+        ],
+    }
+    if len(ids) == 1:
+        detail["candidate_id"] = next(iter(ids))
+    if general_errors:
+        detail["general_errors"] = general_errors
+    return HTTPException(status_code, detail)
+
+
+def _validation_candidate_id(value: Any) -> int | None:
+    if type(value) not in (int, str):
+        return None
+    digits = str(value)
+    if not digits.isascii() or not digits.isdigit() or len(digits) > 19:
+        return None
+    candidate_id = int(digits)
+    return candidate_id if 0 < candidate_id <= 2**63 - 1 else None
+
+
+def _merge_validation_error(
+    request: Request, exc: RequestValidationError, db: Session | None = None,
+) -> HTTPException:
+    if any(error["type"] == "json_invalid" for error in exc.errors()):
+        return _merge_error(db, 422, set(), "请求体不是有效的 JSON。")
+
+    path_id = _validation_candidate_id(request.path_params.get("candidate_id"))
+    raw_ids = exc.body.get("candidate_ids") if isinstance(exc.body, dict) else None
+    reasons: dict[int, list[str]] = {}
+    general_errors: list[str] = []
+    for error in exc.errors():
+        location = list(error["loc"])
+        candidate_id = path_id
+        if location[:2] == ["body", "expected_decisions"] and len(location) >= 3:
+            candidate_id = _validation_candidate_id(location.pop(2))
+        elif location[:2] == ["body", "candidate_ids"] and len(location) >= 3:
+            index = location[2]
+            if isinstance(raw_ids, list) and isinstance(index, int) and 0 <= index < len(raw_ids):
+                candidate_id = _validation_candidate_id(raw_ids[index])
+        reason = f"{'.'.join(map(str, location))}: {error['msg']}"
+        if candidate_id is None:
+            general_errors.append(reason)
+        else:
+            reasons.setdefault(candidate_id, []).append(reason)
+    message = "请求参数无效。" + "；".join(general_errors)
+    return _merge_error(
+        db, 422, set(reasons), message, reasons=reasons, general_errors=general_errors,
+    )
+
+
+def _merge_validation_errors(request: Request, db: Session = Depends(get_db)) -> Iterator[None]:
+    try:
+        yield
+    except RequestValidationError as exc:
+        raise _merge_validation_error(request, exc, db) from exc
 
 
 def _matches(row: SyncMergeCandidate | None, version: MergeDecisionVersion | None) -> bool:
@@ -116,28 +228,33 @@ def _matches(row: SyncMergeCandidate | None, version: MergeDecisionVersion | Non
     )
 
 
-@router.post("/merge-queue/batch-resolve")
-def batch_resolve(payload: MergeBatchResolve, db: Session = Depends(get_db)) -> dict[str, int]:
+@router.post("/merge-queue/batch-resolve", dependencies=[Depends(_merge_validation_errors)])
+def batch_resolve(payload: MergeBatchResolve, db: Session = Depends(get_db)) -> MergeBatchResponse:
     ids = set(payload.candidate_ids)
     row_id: int | None = None
+    skipped: list[SkippedPlanDates] = []
     try:
         with begin_immediate_if_sqlite(db):
             counts = Counter(payload.candidate_ids)
             duplicates = {key for key, count in counts.items() if count > 1}
             if duplicates:
-                raise _conflict(duplicates, "批量请求包含重复待确认项。")
+                raise _merge_error(db, 409, duplicates, "批量请求包含重复待确认项。")
             rows = _locked_candidates(db, ids)
             invalid = {key for key in ids if not _matches(
                 rows.get(key), payload.expected_decisions.get(key),
             )}
             if invalid:
-                raise _conflict(invalid)
+                raise _merge_error(db, 409, invalid)
             pending_review = {row.id for row in rows.values() if candidate_needs_review(row)}
             if pending_review:
-                raise _conflict(pending_review, "来源状态待人工核对，请逐条处理。")
+                raise _merge_error(db, 409, pending_review, "来源状态待人工核对，请逐条处理。")
             for row in rows.values():
                 row_id = row.id
-                resolve_candidate(db, row, payload.action)
+                if warning := resolve_candidate(db, row, payload.action):
+                    skipped.append(SkippedPlanDates(
+                        candidate_id=row.id, external_id=row.mirror.external_id,
+                        title=row.mirror.title, warning=warning,
+                    ))
             reconcile_mirror_with_workbench(db)
             db.commit()
     except HTTPException:
@@ -145,11 +262,13 @@ def batch_resolve(payload: MergeBatchResolve, db: Session = Depends(get_db)) -> 
         raise
     except InvalidPlanDates as exc:
         db.rollback()
-        raise HTTPException(422, {"message": str(exc), "candidate_id": row_id}) from exc
-    except (MergeConflict, IntegrityError) as exc:
+        raise _merge_error(db, 422, {row_id} if row_id is not None else ids, str(exc)) from exc
+    except (MergeConflict, IntegrityError, InvalidStageTimeline) as exc:
         db.rollback()
-        raise _conflict({row_id} if row_id is not None else ids, _conflict_detail(exc)) from exc
-    return {"resolved_count": len(ids)}
+        raise _merge_error(
+            db, 409, {row_id} if row_id is not None else ids, _conflict_detail(exc),
+        ) from exc
+    return MergeBatchResponse(resolved_count=len(ids), plan_dates_skipped_items=skipped)
 
 
 def _conflict_detail(exc: Exception) -> str:
@@ -158,9 +277,13 @@ def _conflict_detail(exc: Exception) -> str:
     return "数据已变化，请刷新并重新确认。"
 
 
-@router.post("/merge-queue/{candidate_id}/resolve", response_model_exclude_unset=True)
+@router.post(
+    "/merge-queue/{candidate_id}/resolve",
+    dependencies=[Depends(_merge_validation_errors)],
+    response_model_exclude_unset=True,
+)
 def resolve(
-    candidate_id: int,
+    candidate_id: Annotated[int, Path(ge=1, le=2**63 - 1)],
     payload: MergeResolve,
     db: Session = Depends(get_db),
 ) -> MergeCandidateResponse:
@@ -168,13 +291,15 @@ def resolve(
         with begin_immediate_if_sqlite(db):
             row = _locked_candidates(db, {candidate_id}).get(candidate_id)
             if row is None or not _matches(row, payload):
-                raise _conflict({candidate_id})
+                raise _merge_error(db, 409, {candidate_id})
             if payload.action == "link_existing":
                 target = (db.get(Requirement, payload.target_requirement_id)
                           if payload.target_requirement_id is not None else None)
                 if target is None or target.row_version != payload.expected_target_row_version:
-                    raise _conflict({candidate_id}, "关联目标已变化，请重新选择本地任务。")
-            resolve_candidate(
+                    raise _merge_error(
+                        db, 409, {candidate_id}, "关联目标已变化，请重新选择本地任务。",
+                    )
+            warning = resolve_candidate(
                 db,
                 row,
                 payload.action,
@@ -193,19 +318,27 @@ def resolve(
         raise
     except InvalidPlanDates as exc:
         db.rollback()
-        raise HTTPException(422, {"message": str(exc), "candidate_id": candidate_id}) from exc
+        raise _merge_error(db, 422, {candidate_id}, str(exc)) from exc
     except (MergeConflict, IntegrityError, InvalidStageTimeline) as exc:
         db.rollback()
-        raise _conflict({candidate_id}, _conflict_detail(exc)) from exc
-    return _candidate_response(row)
+        raise _merge_error(db, 409, {candidate_id}, _conflict_detail(exc)) from exc
+    response = _candidate_response(row)
+    if warning:
+        response.plan_date_skipped_warning = warning
+    return response
 
 
 def _mirror_response(row: ShenbingMirrorItem, *, include_raw: bool) -> MirrorItemResponse:
-    excluded = {"revision"} if include_raw else {"revision", "raw_json", "raw_activity_json"}
+    excluded = {"revision", "plan_date_warning"}
+    if not include_raw:
+        excluded.update(("raw_json", "raw_activity_json"))
     return MirrorItemResponse.model_validate({
         **{field: getattr(row, field) for field in MirrorItemResponse.model_fields
            if field not in excluded},
         "revision": mirror_revision(row),
+        "plan_date_warning": describe_plan_date_order_issue(
+            row.planned_start_date, row.planned_test_date,
+        ),
     })
 
 
@@ -221,10 +354,11 @@ def _candidate_response(
            if field not in {
                "mirror", "local", "decision_token", "expected_local_row_version",
                "needs_manual_stage", "is_historical",
+               "plan_date_skipped_warning",
            }},
         "needs_manual_stage": candidate_needs_review(row),
         "is_historical": (
-            row.mirror.is_completed_or_archived or row.mirror.mapped_stage == "prd_release"
+            row.mirror.is_completed_or_archived or row.mirror.mapped_stage == "completed"
             or kind == "closed_backlog" or row.mirror.version_status == "released"
         ),
         "mirror": _mirror_response(row.mirror, include_raw=include_raw),

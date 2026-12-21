@@ -18,6 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.constants import REWORK_TAG_LABELS_ZH, ReworkTagCode, ReworkTagEntry
 from app.core.time_utils import business_today, utcnow
 from app.models.base import Base
 
@@ -102,7 +103,6 @@ class ShenbingMirrorItem(Base):
     estimation: Mapped[str | None] = mapped_column(String(64))
     planned_start_date: Mapped[date | None] = mapped_column(Date)
     planned_test_date: Mapped[date | None] = mapped_column(Date)
-    planned_release_date: Mapped[date | None] = mapped_column(Date)
     due_date: Mapped[date | None] = mapped_column(Date)
     is_completed_or_archived: Mapped[bool] = mapped_column(Boolean, default=False)
     source_url: Mapped[str | None] = mapped_column(String(512))
@@ -179,7 +179,7 @@ class Requirement(Base):
         Integer, ForeignKey("versions.id", ondelete="SET NULL"), index=True, nullable=True
     )
     current_stage: Mapped[str] = mapped_column(
-        String(32), default="clarification", index=True, nullable=False
+        String(32), default="new", index=True, nullable=False
     )
     stage_entered_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True, nullable=False
@@ -204,11 +204,9 @@ class Requirement(Base):
     )
     planned_start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     planned_test_date: Mapped[date | None] = mapped_column(Date, nullable=True)
-    planned_release_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     # Day-1 immutable plan baseline (first planned dates recorded, never overwritten)
     initial_planned_start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     initial_planned_test_date: Mapped[date | None] = mapped_column(Date, nullable=True)
-    initial_planned_release_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     actual_release_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     local_schedule_override: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
@@ -223,10 +221,9 @@ class Requirement(Base):
     blocker_next_action: Mapped[str | None] = mapped_column(String(255), nullable=True)
     blocker_next_check_date: Mapped[date | None] = mapped_column(Date, nullable=True)
 
-    # Regression verification flag for code_review_fix modifications
-    needs_regression: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    regression_done: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-
+    rework_tags_json: Mapped[list[ReworkTagEntry]] = mapped_column(
+        JSON, default=list, server_default="[]", nullable=False,
+    )
     reopen_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     row_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
@@ -240,6 +237,17 @@ class Requirement(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
+
+    @property
+    def version_planned_release_date(self) -> date | None:
+        return self.version.planned_release_date if self.version else None
+
+    @property
+    def rework_tag_counts(self) -> dict[ReworkTagCode, int]:
+        counts = dict.fromkeys(REWORK_TAG_LABELS_ZH, 0)
+        for record in self.rework_tags_json or []:
+            counts[record["tag"]] += 1
+        return counts
 
     shenbing_mirror: Mapped[ShenbingMirrorItem | None] = relationship()
     version: Mapped[Version | None] = relationship(back_populates="requirements")
@@ -313,7 +321,7 @@ def _forbid_stage_event_delete(_mapper: Any, _connection: Any, _target: Any) -> 
 
 
 class Defect(Base):
-    """Rework and post-release quality defects (self_test / cross_test / uat / prod_7d..30d)."""
+    """Defects observed during validation and after release."""
 
     __tablename__ = "defects"
 
