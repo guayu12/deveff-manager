@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sqlite3
 import stat
 import subprocess
@@ -239,6 +240,56 @@ def test_prebuilt_home_and_legacy_favicon(
         for path in ("/favicon.ico", "/favicon.svg"):
             response = web.get(path)
             assert response.status_code == 200 and response.text == icon
+
+
+def test_prebuilt_home_serves_new_assets_after_same_size_overlay(
+    db_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.staticfiles import StaticFiles
+    from fastapi.testclient import TestClient
+
+    from app.core.config import get_settings
+    from app.main import create_app
+
+    dist = tmp_path / "dist"
+    assets = dist / "assets"
+    assets.mkdir(parents=True)
+    index = dist / "index.html"
+    old_html = '<script type="module" src="/assets/index-old.js"></script>'
+    new_html = old_html.replace("index-old", "index-new")
+    archive_mtime = 315532800  # ZIP timestamp shared by both releases.
+    index.write_text(old_html, encoding="utf-8")
+    os.utime(index, (archive_mtime, archive_mtime))
+
+    old_home = TestClient(StaticFiles(directory=dist, html=True)).get("/")
+    assert old_home.status_code == 200 and old_home.text == old_html
+    cached_headers = {
+        "If-None-Match": old_home.headers["etag"],
+        "If-Modified-Since": old_home.headers["last-modified"],
+    }
+
+    index.write_text(new_html, encoding="utf-8")
+    os.utime(index, (archive_mtime, archive_mtime))
+    (assets / "index-new.js").write_text("export {};", encoding="utf-8")
+    monkeypatch.setenv("SERVE_FRONTEND_DIST", "true")
+    get_settings.cache_clear()
+    monkeypatch.setattr(Settings, "frontend_dist_dir", property(lambda _self: dist))
+
+    with TestClient(create_app(db_engine=db_engine)) as web:
+        for path in ("/", "/index.html"):
+            home = web.get(path, headers=cached_headers)
+            assert home.status_code == 200, (path, home.status_code, home.headers)
+            assert home.text == new_html
+            assert home.headers["cache-control"] == "no-store"
+            head = web.head(path, headers=cached_headers)
+            assert head.status_code == 200 and not head.content
+            assert head.headers["cache-control"] == "no-store"
+
+        asset = web.get("/assets/index-new.js")
+        assert asset.status_code == 200 and asset.text == "export {};"
+        assert web.get(
+            "/assets/index-new.js", headers={"If-None-Match": asset.headers["etag"]},
+        ).status_code == 304
 
 
 def test_build_delta_overlay_preserves_existing_runtime_files(tmp_path: Path) -> None:

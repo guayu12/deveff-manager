@@ -3,9 +3,9 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.orm import sessionmaker
@@ -88,8 +88,22 @@ def create_app(db_engine: Engine | None = None) -> FastAPI:
     app.include_router(insights.router, prefix=api_prefix)
 
     # Optional single-process mode: serve prebuilt frontend/dist when enabled and present
-    if settings.serve_frontend_dist and settings.frontend_dist_dir.exists():
-        favicon = settings.frontend_dist_dir / "favicon.svg"
+    dist = settings.frontend_dist_dir
+    if settings.serve_frontend_dist and dist.exists():
+        index = dist / "index.html"
+
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/index.html", methods=["GET", "HEAD"], include_in_schema=False)
+        def frontend_index() -> HTMLResponse:
+            # Windows ZIP overlays can preserve index.html's timestamp and size across builds.
+            # Serve the current asset references without StaticFiles' metadata-based 304.
+            try:
+                html = index.read_bytes()
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail="Not Found") from exc
+            return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+        favicon = dist / "favicon.svg"
         if favicon.is_file():
             @app.get("/favicon.ico", include_in_schema=False)
             def legacy_favicon() -> FileResponse:
@@ -97,7 +111,7 @@ def create_app(db_engine: Engine | None = None) -> FastAPI:
 
         app.mount(
             "/",
-            StaticFiles(directory=str(settings.frontend_dist_dir), html=True),
+            StaticFiles(directory=str(dist), html=True),
             name="frontend-static",
         )
 
