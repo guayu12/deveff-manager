@@ -11,7 +11,6 @@ ViewerRole = Literal["member", "manager"]
 
 
 def get_viewer_role(
-    x_deveff_role: str | None = Header(default=None, alias="X-DevEff-Role"),
     x_deveff_manager_token: str | None = Header(default=None, alias="X-DevEff-Manager-Token"),
 ) -> ViewerRole:
     """Resolve local viewer role (`member` vs `manager`) without trusting forged client headers.
@@ -20,8 +19,6 @@ def get_viewer_role(
     1. If `DEVEFF_MANAGER_TOKEN` is configured, `manager` role requires a constant-time token match
        via `X-DevEff-Manager-Token`.
     2. Otherwise, server-side `DEVEFF_DEFAULT_ROLE` governs the role.
-    3. Arbitrary client `X-DevEff-Role: manager` headers are ignored unless explicitly opted-in via
-       `DEVEFF_TRUST_ROLE_HEADER=true` (local unit-test compatibility only).
     """
     settings = get_settings()
     configured_token = settings.deveff_manager_token.strip()
@@ -32,27 +29,13 @@ def get_viewer_role(
             return "manager"
         return "member"
 
-    if settings.deveff_default_role == "manager":
-        return "manager"
-
-    if (
-        settings.deveff_trust_role_header
-        and x_deveff_role
-        and x_deveff_role.strip().lower() == "manager"
-    ):
-        return "manager"
-
-    return "member"
+    return settings.deveff_default_role
 
 
 def require_manager_role(
-    x_deveff_role: str | None = Header(default=None, alias="X-DevEff-Role"),
     x_deveff_manager_token: str | None = Header(default=None, alias="X-DevEff-Manager-Token"),
 ) -> ViewerRole:
-    role = get_viewer_role(
-        x_deveff_role=x_deveff_role,
-        x_deveff_manager_token=x_deveff_manager_token,
-    )
+    role = get_viewer_role(x_deveff_manager_token=x_deveff_manager_token)
     if role != "manager":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

@@ -2,13 +2,10 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from app.collector.base import AuthRequiredError, CollectorToolError
 from app.collector.mcp_client import PlaywrightMcpBridge
-from app.core.redaction import SENSITIVE_KEY_NAMES
-
-_ALLOWED_HEADERS = {"accept", "x-requested-with"}
 
 _FETCH = """
 async () => {
@@ -50,23 +47,6 @@ async () => {
 """
 
 
-def _check_params(params: Any) -> None:
-    if isinstance(params, dict):
-        for key, value in params.items():
-            if str(key).lower() in SENSITIVE_KEY_NAMES:
-                raise ValueError("api_fetch 只允许业务过滤参数。")
-            _check_params(value)
-    elif isinstance(params, list):
-        for value in params:
-            _check_params(value)
-    elif isinstance(params, str) and params.lstrip().startswith(("{", "[")):
-        try:
-            decoded = json.loads(params)
-        except ValueError:
-            return
-        _check_params(decoded)
-
-
 async def fetch_json(
     bridge: PlaywrightMcpBridge,
     client: Any,
@@ -77,7 +57,7 @@ async def fetch_json(
     params: dict[str, Any],
 ) -> Any:
     origin = urlsplit(page_url)
-    target = urlsplit(endpoint)
+    target = urlsplit(urljoin(page_url, endpoint))
     method = str(config.get("method", "GET")).upper()
     content_type = config.get("content_type", "form")
     headers = config.get("headers") or {}
@@ -92,23 +72,14 @@ async def fetch_json(
         or method not in ("GET", "POST")
         or content_type not in ("form", "json")
         or not isinstance(headers, dict)
-        or any(
-            key.lower() not in _ALLOWED_HEADERS or not isinstance(value, str)
-            for key, value in headers.items()
-        )
     ):
         raise ValueError("api_fetch URL、请求方法或额外请求头无效。")
-    if target.netloc and (
+    if (
         target.scheme,
         target.hostname,
         target.port or (443 if target.scheme == "https" else 80),
     ) != (origin.scheme, origin.hostname, origin.port or (443 if origin.scheme == "https" else 80)):
         raise ValueError("api_fetch 只能请求当前页面同源地址。")
-    query = dict(parse_qsl(target.query, keep_blank_values=True))
-    if {key.lower() for key in query} & {"code", "ticket", "session", "auth"}:
-        raise ValueError("api_fetch URL 不能包含认证查询参数。")
-    _check_params(query)
-    _check_params(params)
     # Browser URL.origin omits explicit default ports.
     host = origin.hostname
     if ":" in host:

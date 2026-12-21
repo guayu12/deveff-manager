@@ -18,7 +18,6 @@ from app.core.constants import (
     AiReportType,
     ReportStatus,
 )
-from app.core.redaction import sanitize_log_text
 from app.core.time_utils import (
     business_date_range_to_utc,
     business_today,
@@ -58,9 +57,6 @@ _FORBIDDEN_ETHICS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 REPORT_DISCLAIMER = "> 反异化护栏：严禁个人效能排名。"
-_PROMPT_DELIMITER = re.compile(
-    r"<<<(?:END_)?(?:FOCUS_NOTES|DETERMINISTIC_TEMPLATE)>>>", re.IGNORECASE,
-)
 
 
 def validate_report_ethics(markdown: str) -> tuple[bool, list[str]]:
@@ -101,7 +97,7 @@ def build_report_context(
     focus_notes: str = "",
 ) -> dict[str, Any]:
     """Build period-true delta + snapshot context strictly free of personal ranking identifiers."""
-    safe_focus = sanitize_log_text(_PROMPT_DELIMITER.sub("", focus_notes).strip())
+    safe_focus = focus_notes.strip()[:400]
     now = utcnow()
     utc_start, utc_end_excl = business_date_range_to_utc(period_start, period_end)
 
@@ -355,7 +351,7 @@ def build_report_context(
             "defects_open_p0_p1": len(open_p0_p1),
         },
         "uat_support_summary": uat_summary,
-        "focus_notes": safe_focus[:400],
+        "focus_notes": safe_focus,
     }
 
 
@@ -511,29 +507,6 @@ def render_deterministic_report_markdown(ctx: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _safe_template(ctx: dict[str, Any], markdown: str) -> tuple[str, list[str]]:
-    ok, violations = validate_report_ethics(markdown)
-    if ok:
-        return markdown, []
-    delta = ctx["period_delta"]
-    snap = ctx["period_snapshot"]
-    lines = [
-        f"# 研发摘要（{ctx['period_start']} ~ {ctx['period_end']}）",
-        f"周期发生增量 + 生成时刻风险快照（{ctx['risk_snapshot_at']}）",
-        f"- 新增需求 {delta['new_requirements_entered']}，"
-        f"上线 {delta['reached_completed_count']}。",
-        f"- 当前高优缺陷 {snap['defects_open_p0_p1']}。",
-        f"- 并行未发布月版本数 {snap['active_unreleased_monthly_versions']} / 3。",
-    ]
-    ids = [
-        item["external_id"] for item in delta["reached_completed_items"]
-        if re.fullmatch(r"#[0-9]+", item["external_id"])
-    ]
-    if ids:
-        lines.append("- 当期上线单号 " + "、".join(ids))
-    return "\n".join(lines), violations
-
-
 async def generate_ai_report(
     db: Session,
     *,
@@ -558,9 +531,7 @@ async def generate_ai_report(
         include_uat_support=include_uat_support,
         focus_notes=focus_notes,
     )
-    deterministic_md, template_violations = _safe_template(
-        ctx, render_deterministic_report_markdown(ctx),
-    )
+    deterministic_md = render_deterministic_report_markdown(ctx)
 
     version_tag = ""
     if version_id is not None:
@@ -579,8 +550,7 @@ async def generate_ai_report(
             version_id=version_id,
             provider="deterministic_template",
             acp_session_id=None,
-            status="rejected_ethics" if template_violations else "template_only",
-            error_message="模板经合规校验已回退为汇总与单号。" if template_violations else None,
+            status="template_only",
             context_snapshot_json=ctx,
             content_markdown=deterministic_md,
             created_at=ensure_utc(utcnow()),
@@ -639,7 +609,7 @@ async def generate_ai_report(
             final_status = "rejected_ethics"
             error_message = (
                 f"反异化合规校验拦截：输出包含禁止的个人排名/惩罚性表述（{'、'.join(violations)}），"
-                "已禁止公开复制并回退为安全模板。"
+                "已禁止公开复制并回退为后端确定性模板。"
             )
             final_md = deterministic_md
 

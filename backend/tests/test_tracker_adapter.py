@@ -14,7 +14,7 @@ from app.collector import playwright_collector, sync_runner
 from app.collector.base import CollectionResult, CollectorToolError, ScrapedRequirement
 from app.collector.playwright_collector import (
     PlaywrightShenbingCollector,
-    _with_completed_filters,
+    _merge_params,
     extract_items_from_xhr_payload,
     normalize_activity_logs,
 )
@@ -36,11 +36,6 @@ def config() -> dict[str, Any]:
                 "page_size": 300, "page_param": "batch", "page_size_param": "capacity",
                 "items_path": "entries", "total_path": "count", "external_id_prefix": "#",
                 "params": {"filters": filters, "record_kind": "task", "order": "newest"},
-                "full_sync_scope": {
-                    "query_field": "filters", "endpoint_query": {},
-                    "required_query": {**filters, "with_closed": True},
-                    "required_params": {"record_kind": "task", "order": "newest"},
-                },
                 "completed_stage_labels": ["完成"],
                 "stage_id_mapping": {"700": "completed"},
                 "custom_fields": {"collection": "attributes", "label": "label", "value": "data"},
@@ -149,9 +144,10 @@ async def test_real_form_contract_runs_in_page_js(
     config: dict[str, Any], sample_row: dict,
 ) -> None:
     api = deepcopy(config["extraction"]["api_fetch"])
+    api["full_project_scope"] = False
     condition = [{"label": "plan", "ops": "IN", "data": [91002]}]
     original = {**api["params"]["filters"], "rules": condition}
-    api["params"] = _with_completed_filters(
+    api["params"] = _merge_params(
         {**api["params"], "filters": json.dumps(original)}, {"filters": '{"with_closed":true}'},
     )
     expected_query = {**original, "with_closed": True}

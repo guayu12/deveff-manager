@@ -73,10 +73,7 @@ function formatErrorDetail(detail: unknown, fallback: string): string {
           const title = item.title ? `（${item.title}）` : '';
           return [`${number}${title}：${item.reason}`];
         });
-        if (!reasons.length) return detail.message;
-        const hasGeneralErrors = 'general_errors' in detail
-          && Array.isArray(detail.general_errors) && detail.general_errors.length > 0;
-        return (hasGeneralErrors ? [detail.message, ...reasons] : reasons).join('；');
+        return reasons.length ? reasons.join('；') : detail.message;
       }
       const ids = 'candidate_ids' in detail && Array.isArray(detail.candidate_ids)
         ? detail.candidate_ids.join('、')

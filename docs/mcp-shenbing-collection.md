@@ -67,11 +67,9 @@ node <KIT_ROOT>\offline-packages\runtime\node_modules\@playwright\mcp\cli.js \
 将受控的私有选择器安装为 `backend/config/shenbing_selectors.yaml`。在本机环境中填写
 `SHENBING_BASE_URL`、`SHENBING_LIST_URL` 和 `MCP_ALLOWED_ORIGINS`，需要覆盖时设置
 `SHENBING_SELECTORS_FILE`。日常 Chrome 登录后先运行 `browser-login`，交互式授权至少等待
-120 秒，然后执行 `sync-shenbing`。升级既有本地数据前先安装相同来源的字段映射，以便迁移读取历史原始记录。
+120 秒，然后执行 `sync-shenbing`。`browser-login` 保留 MCP 子进程的启动诊断，应用生成的错误摘要仍会脱敏。
 
-列表路径、分页键、请求参数、默认及完成项过滤都由私有配置声明。启用「含已完成」时递归合并
-JSON 过滤对象并保留既有计划限制。只有配置了 `full_sync_scope`、核实同一项目、包含完成项、
-通过全量范围约束且分页总数稳定并等于唯一单号数时，才允许标记缺失。
+列表路径、分页键、请求参数、默认及完成项过滤都由私有配置声明。额外参数递归合并到默认参数，标量和列表由额外值替换。仅在确认查询覆盖整个项目后设置 `full_project_scope: true`。采集成功、分页总数稳定并等于唯一单号数、包含完成项且所有条目匹配配置的项目时，才允许标记缺失。
 
 同步状态返回生效选择器的文件名和 `api_fetch.include_completed` 布尔值。未配置时「按配置」默认仅未完成，界面显示当前范围。
 
@@ -79,14 +77,13 @@ JSON 过滤对象并保留既有计划限制。只有配置了 `full_sync_scope`
 已信任事件类型、状态变化及耗时表达式均由私有配置声明。无时区的时间按 `Asia/Shanghai`
 转为 UTC。同秒同流转优先保留带停留时长的记录。明确流转但日期无效时保留待补采状态。
 
-扩展桥只返回会随标签变化的索引。采集对导航目标进行后置核对，并保留无法可靠识别归属的临时标签，
-避免误关用户页面。
+使用 `api_fetch` 时打开一个新标签后导航。采集在导航后检查 SSO 和域名白名单，接受同源页面追加的查询参数或 SPA 路由片段。采集会话保留已有浏览器标签。
 
 
 ## 4. 统一脱敏边界与 SSO 熔断
 
 - 业务标题、摘要、状态、编号等字段原样保留。浏览器 Cookie、Authorization 请求头和登录密码不得主动读取或持久化。
-- 日志、诊断文本与配置 URL 经 `backend/app/core/redaction.py` 清理认证字段、扩展令牌和 URL 查询参数。结构化载荷过滤明确的凭据键。
+- 应用生成的日志、诊断文本与配置 URL 经 `backend/app/core/redaction.py` 清理认证字段、扩展令牌和 URL 查询参数。结构化载荷过滤明确的凭据键。
 - `MCP_SAVE_RAW_SNAPSHOT` 默认关闭，排障时可显式启用诊断快照。
 - `collect()`、`inspect_snapshot()` 与 `browser-login` 共用统一 SSO 校验；命中 SSO 登录页立即中止并返回 `AUTH_REQUIRED`（CLI 退出码 2），绝不保存登录页快照。
 

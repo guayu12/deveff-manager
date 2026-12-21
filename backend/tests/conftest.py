@@ -22,8 +22,6 @@ def _reset_settings_cache(monkeypatch: pytest.MonkeyPatch) -> Generator[None, No
     monkeypatch.setenv("ALLOW_MOCK_WRITE", "false")
     monkeypatch.setenv("DEVEFF_DEFAULT_ROLE", "member")
     monkeypatch.setenv("DEVEFF_MANAGER_TOKEN", "")
-    monkeypatch.setenv("DEVEFF_INGEST_TOKEN", "")
-    monkeypatch.setenv("DEVEFF_TRUST_ROLE_HEADER", "false")
     monkeypatch.setenv("ACP_MODE", "mock_acp")
     get_settings.cache_clear()
     try:

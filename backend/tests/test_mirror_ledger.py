@@ -215,7 +215,7 @@ def test_create_version_create_local_link_and_preserve_history(
     assert len(mirrors) == 1
     linked = client.post(f"/api/v1/requirements/{rid}/link-shenbing", json={
         "mirror_item_id": mirrors[0]["id"],
-        "expected_mirror_revision": mirrors[0]["revision"],
+        "expected_mirror_signature": mirrors[0]["revision"],
         "expected_row_version": local["row_version"],
     })
     assert linked.status_code == 200
@@ -410,7 +410,7 @@ def test_payload_revision_sparse_rows_same_number_and_search(
     )
     stale = client.post(f"/api/v1/requirements/{linked['id']}/link-shenbing", json={
         "mirror_item_id": item["mirror"]["id"],
-        "expected_mirror_revision": item["mirror"]["revision"],
+        "expected_mirror_signature": item["mirror"]["revision"],
     })
     assert stale.status_code == 409
     db_session.expire_all()
@@ -486,7 +486,7 @@ def test_schedule_validation_and_import_do_not_release_shared_version(
 
 
 @pytest.mark.parametrize("bad_indices", [(0,), (0, 2)])
-def test_batch_validation_returns_only_the_candidates_with_invalid_decisions(
+def test_batch_validation_returns_fastapi_field_locations(
     bad_indices: tuple[int, ...], db_session: Session, client: TestClient,
 ) -> None:
     _update(db_session, *(
@@ -505,25 +505,33 @@ def test_batch_validation_returns_only_the_candidates_with_invalid_decisions(
     }
     rejected = client.post(endpoint, json=payload)
     assert rejected.status_code == 422
-    detail = rejected.json()["detail"]
-    assert detail["candidate_ids"] == sorted(rows[index]["id"] for index in bad_indices)
-    offending = {item["candidate_id"]: item for item in detail["offending_items"]}
-    assert {item["external_id"] for item in offending.values()} == {
-        rows[index]["mirror"]["external_id"] for index in bad_indices
-    }
-    assert "decision_token" in offending[rows[0]["id"]]["reason"]
+    locations = {tuple(error["loc"]) for error in rejected.json()["detail"]}
+    expected = {("body", "expected_decisions", str(rows[0]["id"]), "decision_token")}
     if len(bad_indices) == 2:
-        assert "expected_local_row_version" in offending[rows[2]["id"]]["reason"]
+        expected.add((
+            "body", "expected_decisions", str(rows[2]["id"]), "expected_local_row_version",
+        ))
+    assert locations == expected
 
     invalid_index = client.post(endpoint, json={
         **payload, "candidate_ids": [rows[0]["id"], "invalid-id", rows[2]["id"]],
         "expected_decisions": {row["id"]: _version(row) for row in rows},
     })
     assert invalid_index.status_code == 422
-    assert "candidate_ids.1" in invalid_index.json()["detail"]["message"]
-    assert invalid_index.json()["detail"]["offending_items"] == []
+    assert invalid_index.json()["detail"][0]["loc"] == ["body", "candidate_ids", 1]
     assert not db_session.scalars(select(Requirement)).all()
     assert len(_queue(client)) == 3
+
+
+def test_single_merge_validates_path_and_handles_oversized_id(client: TestClient) -> None:
+    payload = {
+        "action": "import_as_new", "decision_token": "a" * 64, "expected_local_row_version": None,
+    }
+    endpoint = "/api/v1/merge-queue/{}/resolve"
+    invalid = client.post(endpoint.format("invalid"), json=payload)
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"][0]["loc"] == ["path", "candidate_id"]
+    assert client.post(endpoint.format(2**63), json=payload).status_code == 404
 
 
 def test_mixed_batch_import_skips_bad_dates_and_reconciles_when_source_is_fixed(
@@ -568,17 +576,15 @@ def test_mixed_batch_import_skips_bad_dates_and_reconciles_when_source_is_fixed(
     assert stale.json()["detail"]["offending_items"][0]["external_id"] == wrong.external_id
     malformed = client.post(batch_url, json={**payload, "action": "not_supported"})
     assert malformed.status_code == 422
-    assert "action" in malformed.json()["detail"]["message"]
-    assert malformed.json()["detail"]["offending_items"] == []
+    assert malformed.json()["detail"][0]["loc"] == ["body", "action"]
     bad_json = client.post(
         batch_url, content="{", headers={"Content-Type": "application/json"},
     )
     assert bad_json.status_code == 422
-    assert "JSON" in bad_json.json()["detail"]["message"]
-    assert bad_json.json()["detail"]["offending_items"] == []
+    assert bad_json.json()["detail"][0]["type"] == "json_invalid"
     invalid_filter = client.get("/api/v1/merge-queue", params={"status": "invalid"})
     assert invalid_filter.status_code == 422
-    assert invalid_filter.json()["detail"]["offending_items"] == []
+    assert invalid_filter.json()["detail"][0]["loc"] == ["query", "status"]
     response = client.post(batch_url, json=payload)
     assert response.status_code == 200, response.text
     assert response.json()["resolved_count"] == 5
@@ -712,7 +718,6 @@ def test_atomic_owner_manual_stage_and_checked_mirror_revisions(
     assert client.post(endpoint, json=payload).status_code == 422
     assert client.post(endpoint, json={
         **payload, "expected_row_version": created["row_version"],
-        "expected_mirror_revision": first_rev,
     }).status_code == 422
 
     switched = replace(

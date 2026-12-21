@@ -1,24 +1,19 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
 from mcp import Client, StdioServerParameters
-from mcp.client.stdio import stdio_client
 
 from app.collector.base import CollectorToolError
 from app.core.config import Settings, get_settings
 from app.core.platform_utils import is_windows, resolve_executable
 from app.core.redaction import sanitize_log_text
-
-logger = logging.getLogger(__name__)
 
 # Security hardline: NEVER invoke arbitrary unsafe browser code execution tool
 FORBIDDEN_MCP_TOOLS: frozenset[str] = frozenset({"browser_run_code_unsafe"})
@@ -50,9 +45,6 @@ _SAFE_SUBPROCESS_ENV_KEYS: tuple[str, ...] = (
     "NO_PROXY",
 )
 
-_TAB_LINE_RE = re.compile(r"(?m)^- (\d+):( \(current\))? \[.*?\]\(([^\r\n]+)\)$")
-
-
 _RESULT_SECTION_RE = re.compile(
     r"(?ms)^###\s+Result\s*\r?\n(.*?)(?=^###\s+|\Z)"
 )
@@ -67,25 +59,6 @@ REQUIRED_PLAYWRIGHT_TOOLS: frozenset[str] = frozenset(
         "browser_snapshot",
     }
 )
-
-
-@dataclass(slots=True)
-class CollectionTab:
-    requested_url: str
-
-    def matches_navigation(self, url: str) -> bool:
-        def location(value: str) -> tuple[str, str | None, int | None, str, str, str]:
-            parsed = urlsplit(value)
-            port = parsed.port or {"https": 443, "http": 80}.get(parsed.scheme)
-            return (
-                parsed.scheme, parsed.hostname, port,
-                parsed.path or "/", parsed.query, parsed.fragment,
-            )
-
-        try:
-            return location(self.requested_url) == location(url)
-        except ValueError:
-            return False
 
 
 @dataclass(slots=True)
@@ -283,53 +256,21 @@ class PlaywrightMcpBridge:
         )
 
     @asynccontextmanager
-    async def session(
-        self, *, preserve_existing_tabs: bool = False, suppress_server_stderr: bool = False,
-    ) -> AsyncIterator[Any]:
+    async def session(self, *, preserve_existing_tabs: bool = False) -> AsyncIterator[Any]:
         """Open and close the MCP v2 Client inside one single asyncio task."""
         params = self.build_server_parameters(preserve_existing_tabs=preserve_existing_tabs)
         timeout = float(self.settings.mcp_timeout_seconds)
         if self._client_factory is not None:
             async with self._client_factory(params) as client:
                 yield client
-        elif suppress_server_stderr:
-            # The extension server can print a private relay address directly to stderr.
-            with open(os.devnull, "w", encoding="utf-8") as stderr_sink:
-                async with Client(
-                    stdio_client(params, errlog=stderr_sink), read_timeout_seconds=timeout,
-                ) as client:
-                    yield client
         else:
             async with Client(params, read_timeout_seconds=timeout) as client:
                 yield client
 
-    @asynccontextmanager
-    async def collection_tab(
-        self, client: Any, entry_url: str | None,
-    ) -> AsyncIterator[CollectionTab | None]:
-        if entry_url is None:
-            yield None
-            return
-        before = await self.call_tool(client, "browser_tabs", {"action": "list"})
-        other_tabs = {
-            int(index): url
-            for index, _, url in _TAB_LINE_RE.findall(extract_result_section(before.text))
-        }
-        opened = await self.call_tool(client, "browser_tabs", {"action": "new"})
-        tabs = _TAB_LINE_RE.findall(extract_result_section(opened.text))
-        new_tabs = [(int(i), current, url) for i, current, url in tabs if int(i) not in other_tabs]
-        unchanged = {int(i): url for i, _, url in tabs if int(i) in other_tabs} == other_tabs
-        if (not unchanged or len(new_tabs) != 1
-            or not new_tabs[0][1] or new_tabs[0][2] != "about:blank"):
-            raise CollectorToolError("browser_tabs", "无法确认空白采集标签归属。")
-        tab = CollectionTab(entry_url)
-        try:
-            await self.navigate(client, entry_url)
-            yield tab
-        finally:
-            # MCP 0.0.87 reports mutable tab indices and cannot atomically close by
-            # stable target identity. Even a matching URL can be a replacement tab.
-            logger.warning("桥接工具无法证明导航后的标签归属，已保留采集标签。")
+    async def collection_tab(self, client: Any, entry_url: str) -> None:
+        """Open and navigate a collection tab without closing the user's existing tabs."""
+        await self.call_tool(client, "browser_tabs", {"action": "new"})
+        await self.navigate(client, entry_url)
 
     async def verify_required_tools(self, client: Any) -> set[str]:
         """Check server tool list when available to fail fast on provider/version mismatch."""

@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Coroutine, Iterator
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, HTTPException, Path
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, selectinload
-from starlette.responses import Response
 
 from app.core.database import begin_immediate_if_sqlite, get_db
 from app.core.version_utils import classify_version_code
@@ -41,28 +37,7 @@ from app.services.stage_diff_service import (
     describe_plan_date_order_issue,
 )
 
-
-class MergeQueueRoute(APIRoute):
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        handler = super().get_route_handler()
-
-        async def handle(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError as exc:
-                invalid_json = (
-                    self.path.startswith("/merge-queue/") and request.method == "POST"
-                    and any(error["type"] == "json_invalid" for error in exc.errors())
-                )
-                if self.path != "/merge-queue" and not invalid_json:
-                    raise
-                # Query errors have no candidate. Malformed JSON fails before dependency injection.
-                raise _merge_validation_error(request, exc) from exc
-
-        return handle
-
-
-router = APIRouter(tags=["mirror-ledger"], route_class=MergeQueueRoute)
+router = APIRouter(tags=["mirror-ledger"])
 
 
 @router.get("/merge-queue/summary")
@@ -135,13 +110,10 @@ def _locked_candidates(db: Session, ids: set[int]) -> dict[int, SyncMergeCandida
 
 
 def _merge_error(
-    db: Session | None,
+    db: Session,
     status_code: int,
     ids: set[int],
     message: str = "待确认项已变化，请刷新并重新确认。",
-    *,
-    reasons: dict[int, list[str]] | None = None,
-    general_errors: list[str] | None = None,
 ) -> HTTPException:
     items = {
         candidate_id: (external_id, title)
@@ -150,7 +122,7 @@ def _merge_error(
             .join(SyncMergeCandidate.mirror)
             .where(SyncMergeCandidate.id.in_(ids))
         )
-    } if db is not None and ids else {}
+    }
     detail: dict[str, Any] = {
         "message": message,
         "candidate_ids": sorted(ids),
@@ -159,64 +131,14 @@ def _merge_error(
                 "candidate_id": candidate_id,
                 "external_id": items[candidate_id][0] if candidate_id in items else None,
                 "title": items[candidate_id][1] if candidate_id in items else None,
-                "reason": "；".join(reasons[candidate_id])
-                if reasons and candidate_id in reasons else message,
+                "reason": message,
             }
             for candidate_id in sorted(ids)
         ],
     }
     if len(ids) == 1:
         detail["candidate_id"] = next(iter(ids))
-    if general_errors:
-        detail["general_errors"] = general_errors
     return HTTPException(status_code, detail)
-
-
-def _validation_candidate_id(value: Any) -> int | None:
-    if type(value) not in (int, str):
-        return None
-    digits = str(value)
-    if not digits.isascii() or not digits.isdigit() or len(digits) > 19:
-        return None
-    candidate_id = int(digits)
-    return candidate_id if 0 < candidate_id <= 2**63 - 1 else None
-
-
-def _merge_validation_error(
-    request: Request, exc: RequestValidationError, db: Session | None = None,
-) -> HTTPException:
-    if any(error["type"] == "json_invalid" for error in exc.errors()):
-        return _merge_error(db, 422, set(), "请求体不是有效的 JSON。")
-
-    path_id = _validation_candidate_id(request.path_params.get("candidate_id"))
-    raw_ids = exc.body.get("candidate_ids") if isinstance(exc.body, dict) else None
-    reasons: dict[int, list[str]] = {}
-    general_errors: list[str] = []
-    for error in exc.errors():
-        location = list(error["loc"])
-        candidate_id = path_id
-        if location[:2] == ["body", "expected_decisions"] and len(location) >= 3:
-            candidate_id = _validation_candidate_id(location.pop(2))
-        elif location[:2] == ["body", "candidate_ids"] and len(location) >= 3:
-            index = location[2]
-            if isinstance(raw_ids, list) and isinstance(index, int) and 0 <= index < len(raw_ids):
-                candidate_id = _validation_candidate_id(raw_ids[index])
-        reason = f"{'.'.join(map(str, location))}: {error['msg']}"
-        if candidate_id is None:
-            general_errors.append(reason)
-        else:
-            reasons.setdefault(candidate_id, []).append(reason)
-    message = "请求参数无效。" + "；".join(general_errors)
-    return _merge_error(
-        db, 422, set(reasons), message, reasons=reasons, general_errors=general_errors,
-    )
-
-
-def _merge_validation_errors(request: Request, db: Session = Depends(get_db)) -> Iterator[None]:
-    try:
-        yield
-    except RequestValidationError as exc:
-        raise _merge_validation_error(request, exc, db) from exc
 
 
 def _matches(row: SyncMergeCandidate | None, version: MergeDecisionVersion | None) -> bool:
@@ -228,7 +150,7 @@ def _matches(row: SyncMergeCandidate | None, version: MergeDecisionVersion | Non
     )
 
 
-@router.post("/merge-queue/batch-resolve", dependencies=[Depends(_merge_validation_errors)])
+@router.post("/merge-queue/batch-resolve")
 def batch_resolve(payload: MergeBatchResolve, db: Session = Depends(get_db)) -> MergeBatchResponse:
     ids = set(payload.candidate_ids)
     row_id: int | None = None
@@ -279,14 +201,15 @@ def _conflict_detail(exc: Exception) -> str:
 
 @router.post(
     "/merge-queue/{candidate_id}/resolve",
-    dependencies=[Depends(_merge_validation_errors)],
     response_model_exclude_unset=True,
 )
 def resolve(
-    candidate_id: Annotated[int, Path(ge=1, le=2**63 - 1)],
+    candidate_id: Annotated[int, Path(ge=1)],
     payload: MergeResolve,
     db: Session = Depends(get_db),
 ) -> MergeCandidateResponse:
+    if candidate_id >= 2**63:
+        raise HTTPException(404, "待确认项不存在。")
     try:
         with begin_immediate_if_sqlite(db):
             row = _locked_candidates(db, {candidate_id}).get(candidate_id)

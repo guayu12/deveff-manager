@@ -5,6 +5,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -77,7 +78,7 @@ async def _cmd_browser_login(url: str | None) -> int:
             loaded = load_selector_config(settings.resolved_selectors_path)
             if isinstance(loaded.get("auth_detection"), dict):
                 auth_cfg = loaded["auth_detection"]
-            if url is None and "internal.example.com" in target_url:
+            if url is None and urlsplit(target_url).hostname == "tracker.example.test":
                 target_url = (loaded.get("target") or {}).get("list_url") or target_url
 
         if not is_origin_allowed(target_url, settings.allowed_origins_list):
@@ -86,7 +87,7 @@ async def _cmd_browser_login(url: str | None) -> int:
         selector_info = {"selector": describe_selectors(settings)}
         print(json.dumps(selector_info, ensure_ascii=False), flush=True)
 
-        async with bridge.session(suppress_server_stderr=True) as client:
+        async with bridge.session() as client:
             await bridge.navigate(client, target_url)
             print(
                 "\n>>> 请在 Chrome 窗口中确认已登录公司内网 SSO 并看到神兵需求列表页。",

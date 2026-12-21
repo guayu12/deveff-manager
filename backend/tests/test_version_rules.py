@@ -77,13 +77,12 @@ def test_version_api_cap_workload_and_schedule(client: TestClient, db_session: S
     summary = client.get("/api/v1/workbench/summary").json()
     assert summary["parallel_version_count"] == 7
     assert summary["active_unreleased_monthly_versions"] == summary["monthly_versions_count"] == 3
-    assert not summary["max_parallel_versions_exceeded"]
     assert not summary["parallel_version_limit_exceeded"]
     for kind in ("temp_emergency", "maintenance", "closed_backlog"):
         assert summary[f"{kind}_versions_count"] == 1
     backlog_card = next(row for row in summary["unreleased_versions"] if row["id"] == backlog["id"])
     assert backlog_card["p0_p1_open_defects"] == 4
-    assert not backlog_card["defect_alert"] and not backlog_card["defect_redline_triggered"]
+    assert not backlog_card["defect_redline_triggered"]
     assert backlog_card["defect_redline_reason"] is None
     assert backlog_card["stalled_count"] == summary["overall_open_p0_p1_defects"] == 0
 
@@ -102,7 +101,7 @@ def test_version_api_cap_workload_and_schedule(client: TestClient, db_session: S
     fourth = create("DEMO-SYS1.51.0")
     summary = client.get("/api/v1/workbench/summary").json()
     assert summary["active_unreleased_monthly_versions"] == 4
-    assert summary["max_parallel_versions_exceeded"] and summary["parallel_version_limit_exceeded"]
+    assert summary["parallel_version_limit_exceeded"]
     db_session.add(Requirement(
         title="历史完成需求", external_id="#901", current_stage="completed",
         version_id=fourth["id"], stage_entered_at=now,
@@ -125,7 +124,7 @@ def test_version_api_cap_workload_and_schedule(client: TestClient, db_session: S
     summary = client.get("/api/v1/workbench/summary").json()
     assert summary["active_unreleased_monthly_versions"] == 3
     assert summary["monthly_versions_count"] == 4
-    assert not summary["max_parallel_versions_exceeded"]
+    assert not summary["parallel_version_limit_exceeded"]
 
 
 @pytest.mark.parametrize("closed_support_status", ["resolved", "completed"])

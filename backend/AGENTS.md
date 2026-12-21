@@ -31,7 +31,7 @@ Applies to all Python backend, Alembic migration, MCP browser collector, and Ope
 - Communicate exclusively via **ACP JSON-RPC 2.0 over stdio** with local OpenCode (`opencode acp`) launched inside isolated `data/acp_sandbox/` (auto-generated deny-all `opencode.json`), minimal env allowlist, concurrency semaphore, stderr drain, `protocolVersion == 1`, `sessionId` matching, and `stopReason == "end_turn"`.
 - Keep `ACP_MODE=mock_acp` working for local reports.
 - Collect Shenbing into the mirror ledger with Playwright and require human confirmation to merge into the workbench.
-- Reports compute true `Asia/Shanghai` period deltas and generation-time risk snapshots, render deterministic Markdown templates first (`use_ai_polish=False` -> `template_only`), and run server-side `validate_report_ethics()` (`rejected_ethics`).
+- Reports compute `Asia/Shanghai` period deltas and generation-time risk snapshots. The deterministic template preserves business titles and focus notes (`use_ai_polish=False` -> `template_only`). Run `validate_report_ethics()` on ACP polish output (`rejected_ethics`).
 
 ## MCP Collector (`mcp>=2.0.0`, Playwright-Only Phase 1) & SQLite Rules
 - Phase 1 formally supports `MCP_BROWSER_PROVIDER=playwright` (`@playwright/mcp@0.0.87`) only; other providers raise `NotImplementedError`.

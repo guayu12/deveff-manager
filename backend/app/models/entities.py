@@ -409,8 +409,6 @@ class SyncRun(Base):
     mode: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     status: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     # Retain historical audit fields from the retired ACP import route.
-    batch_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
-    payload_hash: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True, nullable=False
     )

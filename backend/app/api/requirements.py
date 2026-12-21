@@ -19,7 +19,6 @@ from app.core.constants import (
     StageName,
 )
 from app.core.database import begin_immediate_if_sqlite, get_db
-from app.core.security import verify_local_mutation_origin
 from app.core.time_utils import ensure_utc, utcnow
 from app.models import (
     Defect,
@@ -257,7 +256,7 @@ def post_link_shenbing(
             mirror = db.get(ShenbingMirrorItem, payload.mirror_item_id)
             if mirror is None:
                 raise HTTPException(404, "镜像需求不存在。")
-            expected = payload.expected_mirror_signature or payload.expected_mirror_revision
+            expected = payload.expected_mirror_signature
             if expected is not None and mirror_revision(mirror) != expected:
                 raise MergeConflict("神兵镜像已变化，请刷新后重新选择。")
             candidate = db.scalar(select(SyncMergeCandidate).where(
@@ -485,10 +484,7 @@ def _save_rework_tags(
     return _to_requirement_detail(req, db)
 
 
-@router.post(
-    "/{requirement_id}/rework-tags", status_code=201,
-    dependencies=[Depends(verify_local_mutation_origin)],
-)
+@router.post("/{requirement_id}/rework-tags", status_code=201)
 def add_rework_tag(
     requirement_id: int, payload: ReworkTagCreate, db: Session = Depends(get_db),
 ) -> RequirementDetailResponse:
@@ -504,10 +500,7 @@ def add_rework_tag(
         return _save_rework_tags(db, req, [*req.rework_tags_json, entry], now)
 
 
-@router.delete(
-    "/{requirement_id}/rework-tags/{tag_record_id}",
-    dependencies=[Depends(verify_local_mutation_origin)],
-)
+@router.delete("/{requirement_id}/rework-tags/{tag_record_id}")
 def undo_rework_tag(
     requirement_id: int, tag_record_id: str,
     expected_row_version: Annotated[int | None, Query(ge=1)] = None,

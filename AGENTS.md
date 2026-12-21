@@ -50,6 +50,8 @@ Developed & tested on **macOS**; deployed & run on **Windows 10 x64 intranet hos
 
 - **Dual Ledger**: Sync refreshes the mirror. Use the visible Shenbing `#number` for lookup and association, with a cross-project collision guard. Keep the numeric `source_internal_id` for the activity API. Apply local changes only after confirmation with a current decision token, and preserve the source timestamp separately from the monotonic local timeline.
 
+- **Whole-project sync**: Mark a row missing only after successful complete pagination with a stable total, completed items included, and all rows matching the project configured with `full_project_scope: true`.
+
 ### Python MCP SDK (`mcp>=2.0.0`) Anti-Footguns
 - Use `from mcp import Client, StdioServerParameters` inside a **single asyncio task** (`async with Client(params) as client:`). Raise `AuthRequiredError` *after* exiting the context manager to avoid `ExceptionGroup` masking.
 - Read `snake_case` fields (`result.structured_content`, `result.is_error`, `result.content`) and **always check `if result.is_error:` explicitly**. Never import removed `mcp.server.fastmcp.FastMCP`.
@@ -57,9 +59,10 @@ Developed & tested on **macOS**; deployed & run on **Windows 10 x64 intranet hos
 ### AI via ACP -> Local OpenCode ONLY (Zero Direct LLM Integration)
 - **Hard Redline**: NEVER integrate direct LLM SDKs or API keys (`openai`, `anthropic`, `google-genai`, etc.).
 - Communicate exclusively over **ACP (JSON-RPC 2.0 newline-delimited stdio)** with Windows-local **OpenCode** (`opencode acp`) launched inside isolated `data/acp_sandbox/` (deny-all `opencode.json`), minimal env allowlist, concurrency lock, stderr drain, `protocolVersion == 1`, `sessionId` filtering, and `stopReason == "end_turn"`. Keep `mock_acp` for macOS/CI.
-- **Period-True Reports**: ACP is limited to daily, weekly and monthly report generation and polishing. Reports compute `Asia/Shanghai` period deltas and generation-time risk snapshots, build a deterministic Markdown template first (`template_only` supported), optionally polish via ACP, and enforce server-side `validate_report_ethics` (`rejected_ethics`).
+- **Period-True Reports**: Reports compute `Asia/Shanghai` period deltas and generation-time risk snapshots. The deterministic template preserves business titles and focus notes. Run `validate_report_ethics` on ACP polish output and fall back to the template on `rejected_ethics`.
 
 ### Cross-Platform (macOS -> Windows Non-Admin, NO PowerShell) & SQLite
+- Build Windows delta bundles from the source path allowlist. Verify entrypoints, prohibited paths, the initial migration file and embedded manifest digests. Exclude environment overrides, private selectors and databases.
 - **NO `.ps1` / PowerShell commands** anywhere; support **CMD (`deveff.bat`, CRLF)** and **Git Bash (`scripts/deveff.sh`, LF)**.
 - Resolve binaries via `app/core/platform_utils.resolve_executable()`, normalize SQLite URLs via `path.as_posix()`, enforce UTF-8 (`encoding="utf-8"`, `PYTHONUTF8=1`).
 - Default DB `./data/deveff.db`: enforce `WAL`, `foreign_keys=ON`, `busy_timeout=5000`; ban PG-only column types; keep `render_as_batch=True` (zero `alembic check` diffs); keep `requirement_stage_events` append-only (`ondelete="RESTRICT"` + ORM guard); keep `data/deveff_mock.db` isolated (`ALLOW_MOCK_WRITE=false` by default).

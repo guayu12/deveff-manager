@@ -80,7 +80,7 @@ def create_app(db_engine: Engine | None = None) -> FastAPI:
     app.include_router(sync.router, prefix=api_prefix, dependencies=csrf_deps)
     app.include_router(workbench.router, prefix=api_prefix)
     app.include_router(requirements.router, prefix=api_prefix, dependencies=csrf_deps)
-    app.include_router(versions.router, prefix=api_prefix)
+    app.include_router(versions.router, prefix=api_prefix, dependencies=csrf_deps)
     app.include_router(merge_queue.router, prefix=api_prefix, dependencies=csrf_deps)
     app.include_router(defects.router, prefix=api_prefix, dependencies=csrf_deps)
     app.include_router(uat_support.router, prefix=api_prefix, dependencies=csrf_deps)

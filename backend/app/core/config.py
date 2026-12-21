@@ -55,8 +55,6 @@ class Settings(BaseSettings):
     # Trusted local role & optional token guard (NEVER trust arbitrary client X-DevEff-Role headers)
     deveff_default_role: Literal["member", "manager"] = "member"
     deveff_manager_token: str = ""
-    deveff_ingest_token: str = ""
-    deveff_trust_role_header: bool = False
 
     # Shenbing & Offline Browser MCP Collector settings (NEVER store passwords/cookies here)
     shenbing_base_url: str = "https://tracker.example.test"

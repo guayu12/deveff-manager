@@ -57,7 +57,6 @@ extraction:
     items_path: rows
     total_path: total
     params: {}
-    # Missing-from-source detection stays off without an explicit full_sync_scope.
     include_completed: false
     # Set the exact server-supported keys and values after inspection; do not guess.
     completed_extra_params: {}

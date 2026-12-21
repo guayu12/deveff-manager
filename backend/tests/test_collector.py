@@ -21,10 +21,11 @@ from app.collector.base import (
     CollectorToolError,
     ScrapedRequirement,
 )
+from app.collector.inpage_fetch import fetch_json
 from app.collector.mcp_client import PlaywrightMcpBridge, _parse_json_from_text
 from app.collector.playwright_collector import (
     PlaywrightShenbingCollector,
-    _with_completed_filters,
+    _merge_params,
     is_origin_allowed,
     is_sso_redirect,
 )
@@ -538,10 +539,9 @@ async def test_browser_login_summarizes_nested_mcp_errors(
 ) -> None:
     @asynccontextmanager
     async def failed_session(
-        bridge: PlaywrightMcpBridge, *, suppress_server_stderr: bool,
+        bridge: PlaywrightMcpBridge,
     ) -> AsyncIterator[None]:
         assert bridge.settings.mcp_timeout_seconds == 120
-        assert suppress_server_stderr
         try:
             yield
         except Exception as exc:
@@ -566,7 +566,9 @@ async def test_browser_login_summarizes_nested_mcp_errors(
     assert "ExceptionGroup" not in stderr
 
 
-@pytest.mark.parametrize("auth", [None, "http", "html", "cleanup", "excluded", "tab-replaced"])
+@pytest.mark.parametrize(
+    "auth", [None, "http", "html", "excluded", "spa", "off-origin", "browser-origin"],
+)
 async def test_inpage_fetch_pagination_activity_and_auth(auth: str | None) -> None:
     settings = Settings(
         shenbing_list_url="https://tracker.example.test/requirements",
@@ -578,23 +580,28 @@ async def test_inpage_fetch_pagination_activity_and_auth(auth: str | None) -> No
         assert args["format"] == "json"
         js = args["function"]
         if "const cfg =" not in js:
+            current_url = "https://sso.example.test/login" if auth == "off-origin" else entry
+            if auth == "spa":
+                current_url = entry + "#/board"
             return _FakeCallToolResult(structured_content={
-                "url": entry, "bodyText": "需求列表",
+                "url": current_url, "bodyText": "需求列表",
             })
-        assert 'credentials: "include"' in js and "url.origin !== window.location.origin" in js
+        assert 'credentials: "include"' in js and 'redirect: "manual"' in js
+        assert "url.origin !== window.location.origin" in js and "AbortSignal.timeout(20000)" in js
         spec = json.loads(js.split("const cfg = ", 1)[1].split(";\n", 1)[0])
         requests.append(spec)
-        if auth in ("http", "cleanup"):
+        if auth == "http":
             return _FakeCallToolResult(structured_content={"status": 401})
-        if auth == "html":
+        if auth in {"html", "browser-origin"}:
             # Execute the emitted JS against a synthetic browser response.
             from shutil import which
             from subprocess import run
 
             node = which("node")
             assert node is not None
-            setup = '''
-global.window = {location: new URL("https://tracker.example.test/")};
+            current_origin = ("https://other.example.test/" if auth == "browser-origin"
+                              else "https://tracker.example.test/")
+            setup = f"global.window = {{location: new URL({json.dumps(current_origin)})}};\n" + '''
 global.fetch = async () => new Response("<html>login</html>", {
   headers: {"Content-Type": "text/html"}
 });
@@ -603,7 +610,10 @@ global.fetch = async () => new Response("<html>login</html>", {
                 [node, "-e", setup + f"({js})().then(value => console.log(JSON.stringify(value)))"],
                 check=True, capture_output=True, text=True,
             )
-            return _FakeCallToolResult(structured_content=json.loads(output.stdout))
+            result = json.loads(output.stdout)
+            expected = {"blocked": True} if auth == "browser-origin" else {"authRequired": True}
+            assert result == expected
+            return _FakeCallToolResult(structured_content=result)
         if spec["endpoint"].startswith("/api/activity"):
             return _FakeCallToolResult(structured_content={"payload": [{
                 "occurredAt": "2026-12-14 17:29:20", "fromStage": "研发中",
@@ -620,30 +630,10 @@ global.fetch = async () => new Response("<html>login</html>", {
             for n in range(start, min(start + 20, 25))
         ]}})
 
-    tab_open = False
     entry = "https://tracker.example.test/workbench"
 
-    def tabs(args: dict[str, Any]) -> _FakeCallToolResult:
-        nonlocal tab_open
-        action = args["action"]
-        first = "- 0: [Existing](about:blank)"
-        if action == "new":
-            assert args == {"action": "new"}
-            tab_open = True
-            return _FakeCallToolResult(content=[_TextBlock(
-                first + "\n- 1: (current) [New](about:blank)"
-            )])
-        if action == "list" and tab_open:
-            if auth == "cleanup":
-                raise RuntimeError("synthetic cleanup transport error")
-            return _FakeCallToolResult(content=[_TextBlock(
-                first + f"\n- 1: (current) [Fetch]({settings.shenbing_list_url}"
-                + ("?user=2)" if auth == "tab-replaced" else ")")
-            )])
-        return _FakeCallToolResult(content=[_TextBlock(first)])
-
     fake = _FakeMcpClient({
-        "browser_tabs": tabs,
+        "browser_tabs": _FakeCallToolResult(),
         "browser_navigate": _FakeCallToolResult(content=[_TextBlock(entry)]),
         "browser_evaluate": evaluate,
     })
@@ -668,15 +658,14 @@ global.fetch = async () => new Response("<html>login</html>", {
             "stage_mapping": {"UAT测试中": "uat_test"},
         },
     )
-    if auth in {"http", "html", "cleanup"}:
+    if auth in {"http", "html", "off-origin", "browser-origin"}:
         with pytest.raises(AuthRequiredError):
             await collector.collect()
-        assert fake.exited and len(requests) == 1
-        assert ("browser_tabs", {"action": "close", "index": 1}) not in fake.calls
+        assert fake.exited and len(requests) == (0 if auth == "off-origin" else 1)
         return
     result = await collector.collect()
     assert result.status == "success" and result.pagination_complete and len(result.items) == 25
-    assert ("browser_tabs", {"action": "close", "index": 1}) not in fake.calls
+    assert [args for name, args in fake.calls if name == "browser_tabs"] == [{"action": "new"}]
     assert [r["params"]["batch"] for r in requests[:2]] == [1, 2]
     assert result.items[0].activity_logs is not None
     assert result.items[0].activity_logs[0]["occurred_at"] == "2026-12-14T09:29:20+00:00"
@@ -711,35 +700,9 @@ def test_business_identifiers_preserved_with_nested_credentials() -> None:
     assert 'ticket=#9006' in sanitize_log_text('code=SB-1024 ticket=#9006')
 
 
-async def test_collection_tab_keeps_user_tabs_when_selection_changes() -> None:
-    url = "https://tracker.example.test/requirements"
-
-    new_open = False
-
-    def tabs(args: dict[str, Any]) -> _FakeCallToolResult:
-        nonlocal new_open
-        before = "- 0: (current) [Other](about:blank)"
-        new_result = "- 0: [Other](about:blank)\n- 1: (current) [Collect](about:blank)"
-        listed = f"{before}\n- 1: [Collect]({url})"
-        if args["action"] == "new":
-            new_open = True
-            return _FakeCallToolResult(content=[_TextBlock(new_result)])
-        return _FakeCallToolResult(content=[_TextBlock(listed if new_open else before)])
-
-    fake = _FakeMcpClient({
-        "browser_tabs": tabs, "browser_navigate": _FakeCallToolResult(),
-    })
-    bridge = PlaywrightMcpBridge(Settings())
-    async with bridge.collection_tab(fake, url) as created:
-        assert created is not None and created.matches_navigation(url)
-    assert [args["action"] for name, args in fake.calls if name == "browser_tabs"] == [
-        "list", "new",
-    ]
-
-
 @pytest.mark.parametrize("condition", [
-    "full", "plan", "owner", "state", "partial", "no-project", "drift", "mixed",
-    "no-outer", "archived-only", "defect-only", "no-declaration",
+    "full", "partial", "no-project", "drift", "mixed", "no-project-config",
+    "not-declared-full", "incomplete-only",
 ])
 async def test_sync_marks_missing_only_for_complete_whole_project(
     condition: str, db_session: Session,
@@ -748,15 +711,6 @@ async def test_sync_marks_missing_only_for_complete_whole_project(
     settings = Settings(
         shenbing_list_url=source_url, mcp_allowed_origins="https://tracker.example.test",
     )
-    conditions = (
-        [{"name": condition, "ops": "IN", "value": [17]}]
-        if condition in {"plan", "owner", "state"} else []
-    )
-    params = {"query": {
-        "conditions": conditions, "with_closed": True,
-        "with_shared": condition != "no-outer", "with_published": True,
-        "archived": condition == "archived-only",
-    }, "record_kind": "Bug" if condition == "defect-only" else "Story"}
     fake = _FakeMcpClient({})
 
     def evaluate(args: dict[str, Any]) -> _FakeCallToolResult:
@@ -779,19 +733,11 @@ async def test_sync_marks_missing_only_for_complete_whole_project(
     )
     result = await collector._collect_api(
         fake, source_url, {
-            "endpoint": "/api/rows", "page_size": 1, "extra_query_params": params,
-            "project_id": "P1", "full_project_scope": True, "page_param": "batch",
-            "full_sync_scope": {
-                "query_field": "query", "endpoint_query": {},
-                "required_query": {
-                    "conditions": [], "with_closed": True,
-                    "with_shared": True, "with_published": True,
-                },
-                "optional_query": {"archived": False},
-                "required_params": {"record_kind": "Story"},
-            } if condition != "no-declaration" else None,
+            "endpoint": "/api/rows", "page_size": 1, "page_param": "batch",
+            "project_id": "" if condition == "no-project-config" else "P1",
+            "full_project_scope": condition != "not-declared-full",
         },
-        {}, {"开发中": "development"}, {}, include_completed=True,
+        {}, {"开发中": "development"}, {}, include_completed=condition != "incomplete-only",
     )
     assert result is not None and result.can_mark_missing == (condition == "full")
     assert result.pagination_complete == (condition != "drift")
@@ -849,22 +795,24 @@ def test_invalid_origins_cannot_continue_collection(url: str) -> None:
 
 def test_nested_filters_keep_the_existing_plan_when_enabling_completed() -> None:
     query = {"query": {"plan": "1.48.0"}}
-    result = _with_completed_filters(query, {"query": {"with_closed": True}})
+    result = _merge_params(query, {"query": {"with_closed": True}})
     assert result == {"query": {"plan": "1.48.0", "with_closed": True}}
-    with pytest.raises(ValueError, match="不能替换"):
-        _with_completed_filters(query, {"query": ""})
+    assert _merge_params(query, {"query": ""}) == {"query": ""}
 
 
-async def test_browser_login_real_stdio_accepts_wrapped_page_and_hides_relay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
+def test_browser_login_real_stdio_accepts_wrapped_page_and_forwards_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stub = tmp_path / "login_stdio.py"
+    from subprocess import run
+
+    stub = tmp_path / "offline-packages/runtime/node_modules/@playwright/mcp/cli.js"
+    stub.parent.mkdir(parents=True)
     served_url = "https://tracker.example.test/"
     stub.write_text(r"""
 import sys
 from mcp.server.mcpserver import MCPServer
 
-print('ws://127.0.0.1:42322/fixture/local-relay', file=sys.stderr, flush=True)
+print('MCP fixture startup diagnostic', file=sys.stderr, flush=True)
 server = MCPServer("local-login")
 
 @server.tool()
@@ -877,21 +825,19 @@ def browser_evaluate(function: str, format: str = "json") -> str:
 
 server.run()
 """, encoding="utf-8")
-    settings = Settings(
-        mcp_mode="extension", mcp_timeout_seconds=180, mcp_allowed_origins=served_url,
+    monkeypatch.setenv("MCP_MODE", "extension")
+    monkeypatch.setenv("MCP_LAUNCH_STRATEGY", "offline_kit")
+    monkeypatch.setenv("MCP_OFFLINE_KIT_DIR", str(tmp_path))
+    monkeypatch.setenv("MCP_NODE_COMMAND", sys.executable)
+    monkeypatch.setenv("MCP_ALLOWED_ORIGINS", served_url)
+    result = run(
+        [sys.executable, "-m", "app.collector.cli", "browser-login", "--url", served_url],
+        cwd=Path(cli.__file__).resolve().parents[2],
+        input="\n", capture_output=True, text=True, check=False, timeout=10,
     )
-
-    def stub_params(bridge: PlaywrightMcpBridge, **_kwargs: Any) -> StdioServerParameters:
-        assert bridge.settings.mcp_timeout_seconds == 180
-        return StdioServerParameters(command=sys.executable, args=[str(stub)])
-
-    monkeypatch.setattr(PlaywrightMcpBridge, "build_server_parameters", stub_params)
-    monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "")
-    assert await cli._cmd_browser_login(served_url) == 0
-    output = capfd.readouterr()
-    assert "校验完成" in output.out
-    assert "local-relay" not in output.out + output.err
+    assert result.returncode == 0, result.stderr
+    assert "校验完成" in result.stdout
+    assert "MCP fixture startup diagnostic" in result.stderr
 
 
 @pytest.mark.parametrize("setting", ["", "backend/config/shenbing_selectors.example.yaml"])
@@ -950,33 +896,16 @@ async def test_list_first_failure_is_distinct_from_empty(
         )
 
 
-@pytest.mark.parametrize(("path", "error"), [
-    ("", AuthRequiredError), ("/items?q=2", CollectorToolError), ("/sso/login", AuthRequiredError),
-])
-async def test_collection_pre_mark_replacement_and_redirect_are_kept(
-    path: str, error: type[Exception], caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.collector import mcp_client
-
-    monkeypatch.setattr(mcp_client.logger, "disabled", False)
+@pytest.mark.parametrize("path", ["", "/sso/login"])
+async def test_collection_aborts_before_fetch_for_invalid_or_sso_page(path: str) -> None:
     url = "https://tracker.example.test/items?q=1"
     settings = Settings(shenbing_list_url=url, mcp_allowed_origins="https://tracker.example.test")
-    def tabs(args: dict[str, Any]) -> _FakeCallToolResult:
-        before = "- 0: [Existing](about:blank)"
-        if args["action"] == "new":
-            return _FakeCallToolResult(content=[_TextBlock(
-                before + "\n- 1: (current) [New](about:blank)"
-            )])
-        assert args["action"] == "list"
-        return _FakeCallToolResult(content=[_TextBlock(before)])
-
     fake = _FakeMcpClient({
-        "browser_tabs": tabs,
+        "browser_tabs": _FakeCallToolResult(),
         "browser_navigate": _FakeCallToolResult(),
         "browser_evaluate": _FakeCallToolResult(structured_content={
             "url": f"https://tracker.example.test{path}" if path else "",
-            "bodyText": "Sign in" if path == "/sso/login" else "",
+            "bodyText": "Sign in" if path else "",
         }),
     })
     collector = PlaywrightShenbingCollector(
@@ -986,9 +915,20 @@ async def test_collection_pre_mark_replacement_and_redirect_are_kept(
             "extraction": {"strategy_order": ["api_fetch"], "api_fetch": {"endpoint": "/test"}},
         },
     )
-    with pytest.raises(error):
+    with pytest.raises(AuthRequiredError):
         await collector.collect()
     assert fake.exited
-    assert sum(tool == "browser_evaluate" for tool, _ in fake.calls) == 1
-    assert "已保留采集标签" in caplog.text
-    assert not any(args.get("action") == "close" for _, args in fake.calls)
+    assert [tool for tool, _ in fake.calls] == [
+        "browser_tabs", "browser_navigate", "browser_evaluate",
+    ]
+
+
+async def test_inpage_fetch_checks_origin_before_evaluation() -> None:
+    fake = _FakeMcpClient({})
+    bridge = PlaywrightMcpBridge(Settings())
+    with pytest.raises(ValueError, match="同源"):
+        await fetch_json(
+            bridge, fake, page_url="https://tracker.example.test/requirements",
+            endpoint="https://another.example.test/items", config={}, params={},
+        )
+    assert not fake.calls

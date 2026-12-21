@@ -127,7 +127,6 @@ function buildMockFetch(overrides?: {
           temp_emergency_versions_count: 0,
           maintenance_versions_count: 0,
           closed_backlog_versions_count: 0,
-          max_parallel_versions_exceeded: false,
           parallel_version_limit: 3,
           parallel_version_limit_exceeded: false,
           overall_requirements_active: 8,

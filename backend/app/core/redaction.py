@@ -28,8 +28,6 @@ SENSITIVE_KEY_NAMES: frozenset[str] = frozenset(
         "session_id",
         "jsessionid",
         "sso_ticket",
-        "deveff_manager_token",
-        "deveff_ingest_token",
         "playwright_mcp_extension_token",
         "mcprelayurl",
     }
@@ -48,13 +46,13 @@ _JSON_SECRET_RE = re.compile(
 )
 # 4. Generic key=value / key: value pairs (including cookie segments and query strings)
 _KV_SECRET_RE = re.compile(
-    r"(?i)(?-i:(?<![A-Za-z0-9_]))("
+    r"(?i)\b("
     + "|".join(map(re.escape, sorted(SENSITIVE_KEY_NAMES)))
-    + r")(?-i:(?![A-Za-z0-9_]))"
+    + r")\b"
     r"""\s*([:=])\s*(?:\[REDACTED\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&,;"'<>}\]]+)"""
 )
 # 5. Inline Cookie: ... headers embedded inside single-line messages
-_INLINE_COOKIE_RE = re.compile(r"(?i)(?-i:(?<![A-Za-z0-9_]))((?:set-)?cookie\s*:\s*)([^\r\n]+)")
+_INLINE_COOKIE_RE = re.compile(r"(?i)\b((?:set-)?cookie\s*:\s*)([^\r\n]+)")
 # The Playwright extension bridge puts a private relay identifier in its loopback URL.
 _AMBIGUOUS_URL_SECRET_RE = re.compile(r"(?i)([?&](?:code|ticket|session|auth)=)[^\s&#\"'<>]+")
 _AUTH_CONTEXT_RE = re.compile(r"(?i)(\b(?:SSO|OAuth)\s+(?:ticket|code|session|auth)[=:])[^\s&,;]+")

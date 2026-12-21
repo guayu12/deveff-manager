@@ -37,8 +37,6 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
         sa.Column("mode", sa.String(length=32), nullable=False),
         sa.Column("status", sa.String(length=32), nullable=False),
-        sa.Column("batch_id", sa.String(length=64), nullable=True),
-        sa.Column("payload_hash", sa.String(length=64), nullable=True),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("total_fetched", sa.Integer(), nullable=False),
@@ -50,9 +48,7 @@ def upgrade() -> None:
         sa.Column("error_message", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_sync_runs")),
     )
-    op.create_index(op.f("ix_sync_runs_batch_id"), "sync_runs", ["batch_id"], unique=False)
     op.create_index(op.f("ix_sync_runs_mode"), "sync_runs", ["mode"], unique=False)
-    op.create_index(op.f("ix_sync_runs_payload_hash"), "sync_runs", ["payload_hash"], unique=False)
     op.create_index(op.f("ix_sync_runs_started_at"), "sync_runs", ["started_at"], unique=False)
     op.create_index(op.f("ix_sync_runs_status"), "sync_runs", ["status"], unique=False)
     op.create_table(

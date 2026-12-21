@@ -308,7 +308,7 @@ export function VersionHealthGrid({
         </div>
       </div>
 
-      {summary.max_parallel_versions_exceeded && (
+      {summary.parallel_version_limit_exceeded && (
         <div
           role="alert"
           className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900"

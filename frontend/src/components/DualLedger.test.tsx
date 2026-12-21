@@ -320,13 +320,12 @@ it('formats application failures using the visible card number and title', async
   })).rejects.toThrow('#9006（同步样本）：提测晚于上线');
 });
 
-it('renders batch validation errors only for the offending card and any batch-wide error', async () => {
+it('formats standard FastAPI batch validation errors with field locations', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
-    detail: {
-      message: '请求参数无效。action: 无效操作',
-      general_errors: ['action: 无效操作'],
-      offending_items: [{ candidate_id: 8, external_id: '#9006', title: '同步样本', reason: '令牌长度错误' }],
-    },
+    detail: [
+      { loc: ['body', 'action'], msg: '无效操作' },
+      { loc: ['body', 'expected_decisions', 8, 'decision_token'], msg: '令牌长度错误' },
+    ],
   }), { status: 422, headers: { 'Content-Type': 'application/json' } }));
   await expect(api.resolveMergeBatch({
     action: 'import_as_new', candidate_ids: [8, 9],
@@ -334,5 +333,5 @@ it('renders batch validation errors only for the offending card and any batch-wi
       8: { decision_token: 'invalid', expected_local_row_version: null },
       9: { decision_token: 'valid', expected_local_row_version: null },
     },
-  })).rejects.toThrow(/^请求参数无效。action: 无效操作；#9006（同步样本）：令牌长度错误$/);
+  })).rejects.toThrow(/^action: 无效操作；expected_decisions\.8\.decision_token: 令牌长度错误$/);
 });

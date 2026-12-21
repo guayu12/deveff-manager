@@ -8,7 +8,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import begin_immediate_if_sqlite, get_db
-from app.core.security import verify_local_mutation_origin
 from app.core.time_utils import ensure_utc, utcnow
 from app.core.version_utils import classify_version_code
 from app.models import Version
@@ -32,7 +31,7 @@ def _validate_schedule(freeze: date | None, release: date | None) -> None:
         raise HTTPException(422, f"计划封板 {freeze} 晚于 计划上线 {release}。")
 
 
-@router.post("", status_code=201, dependencies=[Depends(verify_local_mutation_origin)])
+@router.post("", status_code=201)
 def create_version(payload: VersionCreate, db: Session = Depends(get_db)) -> VersionBrief:
     _validate_schedule(payload.planned_freeze_date, payload.planned_release_date)
     kind, prefix = classify_version_code(payload.code)
@@ -50,7 +49,7 @@ def create_version(payload: VersionCreate, db: Session = Depends(get_db)) -> Ver
     return VersionBrief.model_validate(version)
 
 
-@router.patch("/{version_id}", dependencies=[Depends(verify_local_mutation_origin)])
+@router.patch("/{version_id}")
 def patch_version(
     version_id: int, payload: VersionPatch, db: Session = Depends(get_db),
 ) -> VersionBrief:

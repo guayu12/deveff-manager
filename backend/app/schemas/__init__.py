@@ -94,7 +94,6 @@ class VersionHealthSummary(BaseModel):
     open_defects: int
     p0_p1_open_defects: int = 0
     defects_per_developer: float
-    defect_alert: bool
     defect_redline_triggered: bool
     defect_redline_reason: str | None = None
     reopen_total: int
@@ -114,7 +113,6 @@ class WorkbenchSummaryResponse(BaseModel):
     parallel_version_count: int
     parallel_version_limit: int
     parallel_version_limit_exceeded: bool
-    max_parallel_versions_exceeded: bool
     active_unreleased_monthly_versions: int
     monthly_versions_count: int
     temp_emergency_versions_count: int
@@ -620,7 +618,6 @@ MergeAction = Literal[
 
 class MirrorLinkRequest(BaseModel):
     mirror_item_id: int
-    expected_mirror_revision: str | None = None
     expected_mirror_signature: str | None = None
     migrate_open_children: bool = True
     treat_as_correction: bool = False
@@ -645,7 +642,7 @@ class MergeResolve(MergeDecisionVersion):
     migrate_open_children: bool = True
     treat_as_correction: bool = False
     action: MergeAction
-    target_requirement_id: int | None = None
+    target_requirement_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
     expected_target_row_version: int | None = None
     selected_fields: list[MirrorField] | None = None
     apply_fields: list[MirrorField] | None = None

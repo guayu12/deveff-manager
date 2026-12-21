@@ -23,10 +23,10 @@
 
 ACP 用于周期报告生成和润色。AI 报告中心提供状态检测、报告生成、列表与详情。神兵数据由 Playwright 采集写入镜像，操作者通过工作台决定本地合并。报告采用北京时间周期发生增量与生成时刻风险快照。风险段注明快照时点，并显示团队并行未发布月版本数 / 3。
 
-- 接口：`POST /api/v1/ai/reports/generate`（支持 `report_type`、`date_from`/`date_to`、`version_id`、`include_uat_support`、`use_ai_polish`）。
+- `POST /api/v1/ai/reports/generate` 支持 `report_type`、`date_from`/`date_to`、`version_id`、`include_uat_support`、`focus_notes` 和 `use_ai_polish`。关注事项保留首尾空白去除后的业务文字，最多 400 字符。
 - **周期真实性**：后端按北京时间（`Asia/Shanghai`）转换为 UTC 半开区间 `[start, end_excl)`，严格区分「本周期真实流转/上线/打回/缺陷/UAT 增量」与「截至当前风险存量」。
-- **确定性模板兜底**：后端先渲染可直接使用的确定性 Markdown 模板（`use_ai_polish=false` 时直接返回 `status="template_only"`，OpenCode 不可用时不阻塞周报产出）；启用润色时由 OpenCode 润色归纳。
-- **服务端反异化合规审核**：上下文剥离个人姓名，生成后经 `validate_report_ethics()` 校验；若检出个人排名/末位点名表述，自动置 `status="rejected_ethics"`、禁用复制并回退为安全模板；若 ACP 返回 `stopReason != "end_turn"` 或空文本，绝不标为 `completed`。
+- **确定性模板**直接保留业务标题和关注事项，关闭润色时返回 `status="template_only"`。
+- **服务端反异化校验**只检查 ACP 润色输出。检出个人排名或末位点名时标记 `rejected_ethics`，禁用复制并回退到后端确定性模板。ACP 未正常结束或返回空文本时同样展示确定性模板，并记录相应的失败或取消状态。
 
 ---
 

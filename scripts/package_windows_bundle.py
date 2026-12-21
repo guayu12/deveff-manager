@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import base64
 import hashlib
-import ipaddress
 import json
 import os
 import re
@@ -19,7 +17,6 @@ from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import Literal
-from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,58 +30,6 @@ MANIFEST = "BUNDLE_MANIFEST.json"
 REQUIREMENTS = "backend/requirements-runtime.txt"
 MAX_PATH = 205
 
-# Both layouts must ship the complete runtime, regardless of their embedded inventories.
-REQUIRED_APP_FILES = {
-    f"backend/app/{path}" for path in (
-        "__init__.py",
-        "main.py",
-        "ai/__init__.py",
-        "ai/acp_client.py",
-        "ai/report_service.py",
-        "api/__init__.py",
-        "api/ai.py",
-        "api/defects.py",
-        "api/health.py",
-        "api/insights.py",
-        "api/merge_queue.py",
-        "api/requirements.py",
-        "api/sync.py",
-        "api/uat_support.py",
-        "api/versions.py",
-        "api/workbench.py",
-        "collector/__init__.py",
-        "collector/base.py",
-        "collector/cli.py",
-        "collector/identity.py",
-        "collector/inpage_fetch.py",
-        "collector/mcp_client.py",
-        "collector/mock_collector.py",
-        "collector/playwright_collector.py",
-        "collector/probe_env.py",
-        "collector/sync_runner.py",
-        "core/__init__.py",
-        "core/config.py",
-        "core/constants.py",
-        "core/database.py",
-        "core/platform_utils.py",
-        "core/redaction.py",
-        "core/security.py",
-        "core/time_utils.py",
-        "core/version_utils.py",
-        "models/__init__.py",
-        "models/base.py",
-        "models/entities.py",
-        "schemas/__init__.py",
-        "services/__init__.py",
-        "services/mirror_merge_service.py",
-        "services/quality_service.py",
-        "services/schedule_service.py",
-        "services/stage_diff_service.py",
-        "services/uat_support_service.py",
-        "services/workload_service.py",
-    )
-}
-
 DELTA_SOURCES = (
     "WINDOWS_PROBE_QUICKSTART.md", "deveff.bat", "scripts/deveff.sh",
     "frontend/dist", "backend/app", "backend/alembic", "backend/alembic.ini",
@@ -93,14 +38,15 @@ DELTA_SOURCES = (
 )
 INITIAL_REVISION = "20261218_0001"
 INITIAL_MIGRATION = f"backend/alembic/versions/{INITIAL_REVISION}_initial_schema.py"
-COMMON_REQUIRED = REQUIRED_APP_FILES | {
+COMMON_REQUIRED = {
+    "backend/app/__init__.py", "backend/app/main.py", "backend/app/collector/cli.py",
     INITIAL_MIGRATION,
     "WINDOWS_PROBE_QUICKSTART.md", MANIFEST, "deveff.bat", "scripts/deveff.sh",
-    "frontend/dist/index.html", "backend/alembic/env.py", "backend/alembic.ini",
+    "frontend/dist/index.html", "frontend/dist/favicon.svg",
+    "backend/alembic/env.py", "backend/alembic.ini",
     "backend/pyproject.toml", "backend/uv.lock", REQUIREMENTS, "backend/.env.example",
     "backend/config/shenbing_selectors.example.yaml",
 }
-DELTA_REQUIRED = COMMON_REQUIRED | {"frontend/dist/favicon.svg"}
 REQUIRED = COMMON_REQUIRED | {
     "README.md", "data/.gitkeep", f"{KIT}/manifest.json", MCP_CLI, f"{BRIDGE}/manifest.json",
 }
@@ -111,7 +57,7 @@ SKIP_NAMES = {
     "__pycache__", ".npmrc", ".netrc", "thumbs.db", "browse-darwin-arm64",
     "browse-windows-x64", "npm-cache", "tarballs", "repos", "backups", "browser_profile",
     "acp_sandbox", "snapshots", "shenbing_selectors.yaml", "shenbing_selectors.local.yaml",
-    "credentials.json", "auth.json", "secrets.json", "token.json",
+    "credentials.json", "auth.json", "secrets.json", "token.json", "tests",
 }
 SKIP_SUFFIXES = {
     ".exe", ".dll", ".dylib", ".so", ".node", ".ps1", ".pyc", ".pyo", ".pem", ".key",
@@ -145,7 +91,6 @@ def forbidden(name: str) -> bool:
             or PurePosixPath(part).suffix in SKIP_SUFFIXES
             for part in parts
         )
-        or parts[:2] == ("backend", "tests")
         or parts[:2] == ("frontend", "node_modules")
         or (parts[0] == "data" and parts != ("data", ".gitkeep"))
     )
@@ -166,6 +111,10 @@ def safe_path(name: str) -> bool:
     )
 
 
+def is_host_binary(content: bytes) -> bool:
+    return content[:4] in MACH_O_HEADERS or content.startswith(b"\x7fELF")
+
+
 def collect_payload(root: Path, *, delta: bool = False) -> dict[str, bytes]:
     payload: dict[str, bytes] = {}
 
@@ -178,7 +127,7 @@ def collect_payload(root: Path, *, delta: bool = False) -> dict[str, bytes]:
                 collect(f"{name}/{child.name}")
         elif path.is_file():
             content = path.read_bytes()
-            if content[:4] in MACH_O_HEADERS or content.startswith(b"\x7fELF"):
+            if is_host_binary(content):
                 return
             payload[name] = content
 
@@ -308,7 +257,7 @@ def validate_zip(
             raise ValueError(f"ZIP member is not a regular file: {name}")
         max_units = max(max_units, len(name.encode("utf-16-le")) // 2)
     exact_names = set(archive.namelist())
-    required = DELTA_REQUIRED if delta else REQUIRED
+    required = COMMON_REQUIRED if delta else REQUIRED
     if not require_manifest:
         required = required - {MANIFEST}
     missing = {f"deveff/{entry}" for entry in required} - exact_names
@@ -380,142 +329,13 @@ def validate_migrations(archive: ZipFile) -> None:
     }
     if revisions != {INITIAL_MIGRATION}:
         raise ValueError("Unexpected Alembic revision files in Windows bundle")
-    source = archive.read(f"deveff/{INITIAL_MIGRATION}").decode("utf-8")
-    declared = {}
-    for node in ast.parse(source, filename=INITIAL_MIGRATION, feature_version=(3, 11)).body:
-        if isinstance(node, ast.Assign):
-            targets = node.targets
-        elif isinstance(node, ast.AnnAssign):
-            targets = [node.target]
-        else:
-            continue
-        for target in targets:
-            if (
-                isinstance(target, ast.Name) and target.id in {"revision", "down_revision"}
-                and node.value is not None
-            ):
-                declared[target.id] = ast.literal_eval(node.value)
-    if declared != {"revision": INITIAL_REVISION, "down_revision": None}:
-        raise ValueError(f"Invalid Alembic initial revision at {INITIAL_MIGRATION}")
-
-
-# Application-owned assets have a small set of public dependencies. Wheel and
-# vendor metadata is checked by its separate inventory rather than this gate.
-_PUBLIC_HOSTS = {
-    "opencode.ai", "pypi.org", "files.pythonhosted.org", "registry.npmjs.org",
-    "github.com", "www.w3.org", "react.dev", "tailwindcss.com", "localhost",
-}
-_HTTP_URL = re.compile(r"""https?://[A-Za-z0-9][^\s"'<>;\x60\\]+""", re.IGNORECASE)
-_CONTRACT_MARKERS = re.compile(
-    r"/[a-z]{3}/(?:project/[^/\s]+/issue\b|change[a-z]+/logs\b)|"
-    r"/[a-z]+/requirement/list\b|\b(?:quer[y]Lis[t]|simple[A-Z][a-zA-Z]+Dto)\b",
-    re.IGNORECASE,
-)
-_PRIVATE_IPV4 = re.compile(
-    r"(?<![\d.])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)"
-    r"(?:\.\d{1,3}){2}(?![\d.])",
-)
-_KEY_BLOCK = re.compile(r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----")
-_LOCAL_PATH = re.compile(
-    r"(?<!\w)/(?:Users|home|Volumes|private/(?:tmp|var/folders)|tmp)/[^\s/<>'\x22\x60]+"
-    r"|(?<!\w)[a-z]:[\\/]+(?:Users|Documents and Settings|local_dev)(?:[\\/]+|\b)",
-    re.IGNORECASE,
-)
-_TOKEN_KEYS = {"deveff_manager_token", "deveff_ingest_token", "playwright_mcp_extension_token"}
-_TOKEN_KEY_PATTERN = "|".join(sorted(_TOKEN_KEYS))
-_TOKEN_ASSIGNMENT = re.compile(
-    rf"""(?:\b(?:{_TOKEN_KEY_PATTERN})\b["']?[ \t]*="""
-    rf"""|(?P<quote>["'])(?:{_TOKEN_KEY_PATTERN})(?P=quote)[ \t]*:)[ \t]*"""
-    r"""(?P<value>"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'"""
-    r"""|<[^>\r\n]*>|[^ \t\r\n"';,\x60<>]+)?""",
-    re.IGNORECASE,
-)
-_TOKEN_PLACEHOLDERS = {"[redacted]", "changeme", "placeholder", "your_token_here", "example_token"}
-
-
-def _is_plaintext_token(value: str) -> bool:
-    value = value.strip()
-    return bool(
-        value and value.casefold() not in _TOKEN_PLACEHOLDERS
-        and not (value.startswith("<") and value.endswith(">"))
-    )
-
-
-def _has_token_assignment(text: str) -> bool:
-    for assignment in _TOKEN_ASSIGNMENT.finditer(text):
-        value = assignment["value"] or ""
-        if value.startswith(("'", '"')) and value[-1] == value[0]:
-            value = value[1:-1]
-        if _is_plaintext_token(value):
-            return True
-    return False
-
-
-def _json_has_plaintext_token(text: str, name: str) -> bool:
-    try:
-        # Preserve repeated object keys so every value is checked, including overwritten ones.
-        pending = [json.loads(text, object_pairs_hook=tuple)]
-    except (ValueError, RecursionError):
-        raise ValueError(f"Invalid JSON in public member: {name}") from None
-    while pending:
-        node = pending.pop()
-        if isinstance(node, tuple):
-            for key, value in node:
-                if (
-                    key.casefold() in _TOKEN_KEYS and isinstance(value, str)
-                    and _is_plaintext_token(value)
-                ):
-                    return True
-                pending.extend((key, value))
-        elif isinstance(node, list):
-            pending.extend(node)
-        elif isinstance(node, str) and _has_token_assignment(node):
-            return True
-    return False
-
-
-def check_public_content(name: str, content: bytes) -> None:
-    rel = name.removeprefix("deveff/")
-    is_json = rel.lower().endswith(".json")
-    vendor_file = rel.startswith((f"{KIT}/", "offline-wheels/"))
-    if vendor_file and not is_json:
-        return
-    text = content.decode("utf-8")
-    has_token = _json_has_plaintext_token(text, name) if is_json else _has_token_assignment(text)
-    if has_token:
-        raise ValueError(f"Plaintext token assignment in public member: {name}")
-    if vendor_file:
-        return
-    if _CONTRACT_MARKERS.search(text) or _PRIVATE_IPV4.search(text) or _KEY_BLOCK.search(text):
-        raise ValueError(f"Private configuration or contract in public member: {name}")
-    if _LOCAL_PATH.search(text):
-        raise ValueError(f"Local machine path in public member: {name}")
-    for literal in _HTTP_URL.findall(text):
-        url = urlsplit(literal.rstrip("]),."))
-        host = url.hostname
-        if not host or url.username or url.password:
-            raise ValueError(f"Private URL in public member: {name}")
-        if host in _PUBLIC_HOSTS or host.endswith(
-            (".test", ".example", ".invalid", ".example.com")
-        ):
-            continue
-        if host == "example.com":
-            continue
-        try:
-            loopback = ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            loopback = False
-        if not loopback:
-            raise ValueError(f"Unapproved origin in public member: {name}")
 
 
 def verify_archive(
     archive: ZipFile, *, expected_mode: Literal["delta", "full"] | None = None,
 ) -> dict[str, int]:
     manifest_name = f"deveff/{MANIFEST}"
-    manifest_content = archive.read(manifest_name)
-    check_public_content(manifest_name, manifest_content)
-    embedded = json.loads(manifest_content)
+    embedded = json.loads(archive.read(manifest_name))
     # Historical archives without a mode use the full layout.
     mode = embedded.get("bundle_mode", "full")
     if mode not in ("delta", "full") or (expected_mode is not None and expected_mode != mode):
@@ -536,7 +356,8 @@ def verify_archive(
         raise ValueError("Embedded manifest file count does not match ZIP")
     for name, record in inventory.items():
         content = archive.read(name)
-        check_public_content(name, content)
+        if is_host_binary(content):
+            raise ValueError(f"Non-Windows binary in ZIP: {name}")
         if len(content) != record["size_bytes"] or sha256(content) != record["sha256"]:
             raise ValueError(f"Embedded manifest size or hash differs for {name}")
     wheel_tools = audit_wheels({

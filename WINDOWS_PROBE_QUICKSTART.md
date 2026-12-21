@@ -81,10 +81,11 @@ bash scripts/deveff.sh serve-prebuilt
 ## 更新已有离线部署
 
 增量包 `deveff-windows-delta-<日期>.zip` 复用已验收的 Windows venv、离线 wheels 与 Playwright 套件。
-在普通 CMD 停止服务后，执行 `deveff.bat backup-db`。从早期内测探路目录切换到
-单一初始基线 `20261218_0001` 时，先确认待清理的数据库均为测试数据并保留备份，
+在普通 CMD 停止服务后，执行 `deveff.bat backup-db`。从旧探路版本切换到
+`deveff-windows-delta-20261221.zip` 时，确认待清理的数据库均为测试数据并保留备份，
 再清空旧测试 `data/*.db*`（包括 SQLite 的 WAL 和 SHM 文件）与旧
-`backend/alembic/versions/*.py`。按以下步骤解压增量包，再执行 `migrate` 创建新库。
+`backend/alembic/versions/*.py`。即使旧库也显示 `20261218_0001`，仍需按以下步骤解压增量包，
+再执行 `migrate` 创建新库。
 
 切换到 `deveff` 的父目录，
 使用 Windows `tar.exe -xf` 解压增量包覆盖代码；然后进入 `deveff`，

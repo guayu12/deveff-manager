@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import parse_qsl, quote, urlparse
+from urllib.parse import quote, urlparse
 
 import yaml
 
@@ -21,7 +21,6 @@ from app.collector.base import (
 )
 from app.collector.inpage_fetch import fetch_json
 from app.collector.mcp_client import (
-    CollectionTab,
     PlaywrightMcpBridge,
     _parse_json_from_text,
     extract_result_section,
@@ -622,20 +621,6 @@ class ActivityWatermark:
         return (self.error or "") if self.raw_stage == item.stage_raw else ""
 
 
-def _has_plan_filter(params: Any) -> bool:
-    if isinstance(params, dict):
-        return any(_has_plan_filter(key) or _has_plan_filter(value)
-                   for key, value in params.items())
-    if isinstance(params, list):
-        return any(_has_plan_filter(value) for value in params)
-    if isinstance(params, str):
-        return bool(re.search(
-            r"(?i)(?<![a-z])(?:plan|iteration|sprint|version)(?:_?(?:id|code)s?)?(?![a-z])",
-            params,
-        ))
-    return False
-
-
 def _json_object(value: Any) -> dict[str, Any] | None:
     if isinstance(value, str) and value.lstrip().startswith("{"):
         try:
@@ -649,55 +634,15 @@ def _request_params(config: dict[str, Any]) -> dict[str, Any]:
     return dict(config.get("params") or config.get("extra_query_params") or {})
 
 
-def _with_completed_filters(defaults: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+def _merge_params(defaults: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
     merged = dict(defaults)
     for key, value in extra.items():
-        current = merged.get(key)
-        current_object, extra_object = _json_object(current), _json_object(value)
-        if current_object is not None and extra_object is not None:
-            merged[key] = _with_completed_filters(current_object, extra_object)
-        elif current != value and _has_plan_filter([key, current]):
-            raise ValueError("完成项筛选不能替换已配置的计划或版本条件。")
-        else:
-            merged[key] = value
-    return merged
-
-
-def _matches_full_scope(config: dict[str, Any], params: dict[str, Any]) -> bool:
-    scope = config.get("full_sync_scope")
-    if not isinstance(scope, dict):
-        return False
-    query_field = scope.get("query_field")
-    if not isinstance(query_field, str) or not query_field:
-        return False
-    query = _json_object(params.get(query_field))
-    if query is None:
-        return False
-
-    def matches(data: dict[str, Any], required: Any, optional: Any) -> bool:
-        if not isinstance(required, dict) or not isinstance(optional, dict):
-            return False
-        allowed = required.keys() | optional.keys()
-        if not required.keys() <= data.keys() <= allowed:
-            return False
-        expected = {**optional, **required}
-        return all(
-            type(value) is type(expected[key]) and value == expected[key]
-            for key, value in data.items()
+        current, override = _json_object(merged.get(key)), _json_object(value)
+        merged[key] = (
+            _merge_params(current, override)
+            if current is not None and override is not None else value
         )
-
-    endpoint = str(config["endpoint"])
-    endpoint_query = parse_qsl(urlparse(endpoint).query, keep_blank_values=True)
-    approved_query = scope.get("endpoint_query")
-    required_query = scope.get("required_query")
-    return (
-        isinstance(approved_query, dict)
-        and sorted(endpoint_query) == sorted(approved_query.items())
-        and bool(required_query) and matches(query, required_query, scope.get("optional_query", {}))
-        and matches({k: v for k, v in params.items() if k != query_field},
-                    scope.get("required_params", {}), scope.get("optional_params", {}))
-        and not _has_plan_filter(endpoint)
-    )
+    return merged
 
 
 class PlaywrightShenbingCollector(BaseShenbingCollector):
@@ -729,7 +674,7 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
         # Prefer explicit .env SHENBING_LIST_URL over example template placeholder
         env_url = self.settings.shenbing_list_url.strip()
         cfg_url = str(target_cfg.get("list_url") or "").strip()
-        if env_url and "internal.example.com" not in env_url:
+        if env_url and urlparse(env_url).hostname != "tracker.example.test":
             return env_url
         return cfg_url or env_url
 
@@ -755,16 +700,6 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
                 "请核对 SSO 登录态与 MCP_ALLOWED_ORIGINS。",
                 current_url=safe_url,
             )
-        return None
-
-    def _check_collection_page(
-        self, state: dict[str, str], auth_cfg: dict[str, Any], tab: CollectionTab | None,
-    ) -> AuthRequiredError | CollectorToolError | None:
-        auth_error = self._check_auth_and_origin(state, auth_cfg)
-        if auth_error is not None:
-            return auth_error
-        if tab is not None and not tab.matches_navigation(state["url"]):
-            return CollectorToolError("browser_tabs", "采集标签已跳转或替换，无法确认本次导航。")
         return None
 
     async def _get_activities(
@@ -874,7 +809,7 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
         self, client: Any, page_url: str, cfg: dict[str, Any], activity: dict[str, Any],
         stage_mapping: dict[str, str | None], version_status_mapping: dict[str, str],
         *, include_completed: bool,
-    ) -> CollectionResult | None:
+    ) -> CollectionResult:
         page_size = min(1000, max(1, int(cfg.get("page_size", 200))))
         params = _request_params(cfg)
         items: dict[str, ScrapedRequirement] = {}
@@ -953,11 +888,9 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
             )
         project = str(cfg.get("project_id") or "").strip()
         status: SyncStatus = "success" if complete and not unmapped else "partial"
-        full_query = _matches_full_scope(cfg, params)
-        can_mark_missing = bool(
+        can_mark_missing = (
             status == "success" and stable_total and len(items) == total
-            and project and cfg.get("full_project_scope") is True and include_completed
-            and full_query
+            and bool(project) and cfg.get("full_project_scope") is True and include_completed
             and all(item.project_id == project for item in items.values())
         )
         return CollectionResult(
@@ -1000,7 +933,7 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
                 raise ValueError("同步已完成项需要启用 api_fetch 并配置实际过滤参数。")
             api_config = {
                 **api_config,
-                "params": _with_completed_filters(_request_params(api_config), completed_params),
+                "params": _merge_params(_request_params(api_config), completed_params),
             }
             strategies = ["api_fetch"]
         elif self._include_completed is False:
@@ -1009,7 +942,7 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
                 raise ValueError("仅未完成项需要启用 api_fetch 并配置实际过滤参数。")
             api_config = {
                 **api_config,
-                "params": _with_completed_filters(_request_params(api_config), incomplete_params),
+                "params": _merge_params(_request_params(api_config), incomplete_params),
             }
             strategies = ["api_fetch"]
         entry_url = str(target_cfg.get("entry_url") or list_url) if use_api else list_url
@@ -1017,20 +950,19 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
             raise AuthRequiredError("采集入口已超出 MCP_ALLOWED_ORIGINS。")
         # Capture AuthRequiredError inside session and raise AFTER clean session exit to avoid
         # AnyIO TaskGroup wrapping it in an ExceptionGroup (mcp==2.3.0 P0-03 fix).
-        auth_error: AuthRequiredError | CollectorToolError | None = None
+        auth_error: AuthRequiredError | None = None
         collection_result: CollectionResult | None = None
 
-        async with (
-            self.bridge.session(preserve_existing_tabs=use_api) as client,
-            self.bridge.collection_tab(client, entry_url if use_api else None) as tab,
-        ):
+        async with self.bridge.session(preserve_existing_tabs=use_api) as client:
             await self.bridge.verify_required_tools(client)
-            if tab is None:
+            if use_api:
+                await self.bridge.collection_tab(client, entry_url)
+            else:
                 await self.bridge.navigate(client, entry_url)
 
             # Immediate SSO & origin check right after navigation
             initial_state = await self.bridge.get_page_state(client)
-            auth_error = self._check_collection_page(initial_state, auth_cfg, tab)
+            auth_error = self._check_auth_and_origin(initial_state, auth_cfg)
             if auth_error is None:
                 if wait_text:
                     with contextlib.suppress(CollectorToolError):
@@ -1038,7 +970,7 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
                             client, text=str(wait_text), time_seconds=wait_seconds
                         )
                 page_state = await self.bridge.get_page_state(client)
-                auth_error = self._check_collection_page(page_state, auth_cfg, tab)
+                auth_error = self._check_auth_and_origin(page_state, auth_cfg)
 
             if auth_error is None:
                 safe_page_url = sanitize_url(page_state.get("url") or list_url)
@@ -1055,21 +987,7 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
                             )
                         except AuthRequiredError as exc:
                             auth_error = exc
-                            break
-                        if collection_result is not None:
-                            break
-                        if not completed and entry_url != list_url:
-                            if not is_origin_allowed(list_url, self.settings.allowed_origins_list):
-                                auth_error = AuthRequiredError("列表页已超出 MCP_ALLOWED_ORIGINS。")
-                                break
-                            if tab is not None:
-                                tab.requested_url = list_url
-                            await self.bridge.navigate(client, list_url)
-                            page_state = await self.bridge.get_page_state(client)
-                            auth_error = self._check_collection_page(page_state, auth_cfg, tab)
-                            if auth_error is not None:
-                                break
-                            safe_page_url = sanitize_url(page_state.get("url") or list_url)
+                        break
 
                     elif strategy == "xhr":
                         xhr_cfg = extract_cfg.get("xhr") or {}
@@ -1223,12 +1141,6 @@ class PlaywrightShenbingCollector(BaseShenbingCollector):
 
         if collection_result is not None:
             return collection_result
-
-        if completed:
-            return CollectionResult(
-                capture_method="api_fetch", source_url=sanitize_url(entry_url),
-                status="empty", note="含已完成项的分页请求未返回可用需求。",
-            )
 
         return CollectionResult(
             items=[],

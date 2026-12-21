@@ -12,7 +12,7 @@
 4. **零直连大模型，通过 ACP 只读沙箱对接本地 OpenCode**：所有 AI 能力均经 ACP (JSON-RPC 2.0 over stdio) 与 Windows 本地 `opencode acp` 通信，运行在独立隔离目录 `data/acp_sandbox/`（内含拒绝 `bash`/`edit`/`webfetch` 的 `opencode.json`）。
 5. **视图与可信安全边界**：
    - 启用 `TrustedHostMiddleware` 与本地 `Origin` 校验，阻断 DNS 重绑定与跨站请求；
-   - 角色守卫默认不信任客户端自报 `X-DevEff-Role: manager`，需服务端配置或 `DEVEFF_MANAGER_TOKEN` 校验；
+   - 管理者角色由服务端默认角色或 `DEVEFF_MANAGER_TOKEN` 决定，客户端自报的角色不参与决策。
    - Mock 演示库（`data/deveff_mock.db`）与真实业务库（`data/deveff.db`）物理隔离，真实模式默认禁用 Mock 写接口（`ALLOW_MOCK_WRITE=false`）。
 
 ---
@@ -85,7 +85,7 @@ flowchart LR
 
 ## 4. 核心数据表设计（14 张可移植表）
 
-所有表使用 SQLAlchemy 通用列类型（`Integer` / `String` / `Text` / `Float` / `Boolean` / `Date` / `DateTime` / `JSON`）。唯一初始迁移 `20261218_0001` 一次创建 14 张业务表。迁移后使用 `alembic check` 验证模型与数据库一致。早期探路测试库切换到此基线时需重新建库，步骤见 Windows 快速指南。
+所有表使用 SQLAlchemy 通用列类型（`Integer` / `String` / `Text` / `Float` / `Boolean` / `Date` / `DateTime` / `JSON`）。唯一初始迁移 `20261218_0001` 一次创建 14 张业务表。迁移后使用 `alembic check` 验证模型与数据库一致。探路测试库切换到本版本时须备份并重新建库，即使测试库已记录相同的迁移编号。步骤见 Windows 快速指南。
 
 | 表名 | 职责 | 关键字段与约束 |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ flowchart LR
 | `defects` | 返工与上线质量缺陷表 | `requirement_id` (FK `RESTRICT`), `version_id`, `stage_found`, `severity` (`P0`–`P3`), `title`, `reporter_id`, `assignee_id`, `status`, `is_hotfix`, `created_at`, `resolved_at` |
 | `deployments` | 版本发布流水表（Phase 2 DORA） | `version_id` (FK `RESTRICT`), `environment` (`staging`/`prod`), `is_unplanned_rework`, `deployed_at`, `note` |
 | `collaboration_credits` | 可追溯非编码协同贡献表 | `user_id` (FK `RESTRICT`), `requirement_id`, `credit_type`, `source_type` (`uat_support`/`stage_event`/`defect`), `source_ref_id`, `weight`, `is_valid`, `recorded_at` |
-| `sync_runs` | 采集审计记录表 | `mode`, `status` (`running`/`success`/`partial`/`empty`/`auth_required`/`failed`), `batch_id`, `payload_hash`, `total_fetched`, `created_count`, `updated_count`, `reopen_detected_count`, `unmapped_count`, `error_code`, `error_message` |
+| `sync_runs` | 采集审计记录表 | `mode`, `status` (`running`/`success`/`partial`/`empty`/`auth_required`/`failed`), `total_fetched`, `created_count`, `updated_count`, `reopen_detected_count`, `unmapped_count`, `error_code`, `error_message` |
 | `shenbing_raw_snapshots` | 脱敏原始采集快照表 | `sync_run_id` (FK `CASCADE`), `capture_method`, `source_url` (已剥离查询参数), `payload_json` (已递归脱敏), `raw_text` (已脱敏), `captured_at` |
 | `devex_pulse_responses` | 季度匿名研发体验问卷（预留） | `quarter`, `dimension`, `score`, `comment`, `submitted_date` (按天粗粒度，严禁出现个人标识或精确秒级时间戳) |
 

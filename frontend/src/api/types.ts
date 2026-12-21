@@ -126,7 +126,6 @@ export interface VersionHealthSummary {
   open_defects: number;
   p0_p1_open_defects: number;
   defects_per_developer: number;
-  defect_alert: boolean;
   defect_redline_triggered: boolean;
   defect_redline_reason: string | null;
   reopen_total: number;
@@ -146,7 +145,6 @@ export interface WorkbenchSummaryResponse {
   parallel_version_count: number;
   parallel_version_limit: number;
   parallel_version_limit_exceeded: boolean;
-  max_parallel_versions_exceeded: boolean;
   active_unreleased_monthly_versions: number;
   monthly_versions_count: number;
   temp_emergency_versions_count: number;
