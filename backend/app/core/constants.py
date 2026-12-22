@@ -164,3 +164,15 @@ CREDIT_TYPE_LABELS_ZH: dict[str, str] = {
     "code_review": "代码评审",
     "cross_test": "交叉测试",
 }
+
+
+DevExDimension = Literal[
+    "toolchain_friction", "test_env_stability", "review_wait", "workload_sustainability"
+]
+DEVEX_DIMENSION_LABELS_ZH: dict[DevExDimension, str] = {
+    "toolchain_friction": "工具链与流程顺畅度",
+    "test_env_stability": "测试与联调环境稳定性",
+    "review_wait": "评审与交叉测试协作效率",
+    "workload_sustainability": "当前工作负荷可持续性",
+}
+DEVEX_MIN_ANONYMOUS_RESPONSES = 5

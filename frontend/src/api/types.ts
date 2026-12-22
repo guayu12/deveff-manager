@@ -979,3 +979,88 @@ export interface DeploymentResponse {
   deployed_at: string;
   note: string | null;
 }
+
+export interface DifficultyCountRow { tier: DifficultyBucket; count: number }
+export interface CalibrationItemBrief {
+  requirement_id: number;
+  external_id: string;
+  title: string;
+  version_code: string | null;
+  difficulty: 'L' | 'XL';
+}
+export interface ComplexityDelivery {
+  completed_count: number;
+  active_count: number;
+  assessed_completed_count: number;
+  unassessed_completed_count: number;
+  weighted_delivery: number | null;
+  difficulty_breakdown: DifficultyCountRow[];
+  high_complexity_items: CalibrationItemBrief[];
+}
+export interface CalibrationQualityContext {
+  external_id: string;
+  title: string;
+  version_code: string | null;
+  reopen_count: number;
+  rework_tags_total: number;
+  prod_escaped_count: number;
+  hotfix_count: number;
+}
+export interface QualityRework {
+  completed_count: number;
+  first_pass_count: number;
+  first_pass_rate: number | null;
+  reopen_events_count: number;
+  rework_tag_counts: ReworkTagCounts;
+  prod_escaped_defects_count: number;
+  hotfix_defects_count: number;
+  context_items: CalibrationQualityContext[];
+}
+export interface CalibrationCreditTypeRow extends CreditTypeRow { label: string }
+export interface CalibrationCollaboration {
+  credits_count: number;
+  credits_weight_total: number;
+  credits_by_type: CalibrationCreditTypeRow[];
+  uat_support_resolved_count: number;
+  uat_support_resolved_hours: number;
+  reviewed_completed_count: number;
+  cross_tested_completed_count: number;
+}
+export interface DeveloperCalibrationProfile {
+  user_id: number;
+  employee_id: string;
+  name: string;
+  role: string;
+  complexity_delivery: ComplexityDelivery;
+  quality_rework: QualityRework;
+  predictability: Predictability;
+  collaboration: CalibrationCollaboration;
+}
+export interface CalibrationOverviewResponse {
+  filters: InsightsFilters;
+  profiles: DeveloperCalibrationProfile[];
+}
+export type DevExDimension =
+  | 'toolchain_friction' | 'test_env_stability' | 'review_wait' | 'workload_sustainability';
+export interface DevExSubmitItem {
+  dimension: DevExDimension;
+  score: number;
+  comment?: string | null;
+}
+export interface DevExSubmitRequest { quarter?: string | null; items: DevExSubmitItem[] }
+export interface DevExSubmitResponse { quarter: string; submitted_count: number; submitted_date: string }
+export interface DevExDimensionSummary {
+  dimension: DevExDimension;
+  label: string;
+  response_count: number;
+  meets_threshold: boolean;
+  avg_score: number | null;
+  score_distribution: Record<number, number> | null;
+  comments: string[];
+}
+export interface DevExSummaryResponse {
+  quarter: string;
+  available_quarters: string[];
+  min_anonymous_responses: number;
+  dimensions: DevExDimensionSummary[];
+}

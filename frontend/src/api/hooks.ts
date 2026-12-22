@@ -351,3 +351,35 @@ export function useDeleteDeployment() {
   const refresh = useRefreshDeployments();
   return useMutation({ mutationFn: (id: number) => api.deleteDeployment(id), onSuccess: refresh });
 }
+
+// A new, non-secret session identifier separates each unlock attempt and page mount.
+export function useCalibration(
+  params: InsightsQueryParams, session: string, managerToken?: string, enabled = true,
+) {
+  return useQuery({
+    queryKey: ['insights', 'calibration', session, params],
+    queryFn: () => api.getCalibration(params, managerToken),
+    enabled,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useDevExSummary(quarter?: string) {
+  return useQuery({
+    queryKey: ['insights', 'devex', quarter],
+    queryFn: () => api.getDevExSummary(quarter),
+  });
+}
+
+export function useSubmitDevExPulse() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: api.submitDevExPulse,
+    gcTime: 0,
+    retry: false,
+    onSuccess: () => client.invalidateQueries({ queryKey: ['insights', 'devex'] }),
+  });
+}

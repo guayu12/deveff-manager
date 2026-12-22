@@ -50,7 +50,7 @@ export function InsightsPage() {
           <CollaborationSection collaboration={data.collaboration} />
         </>
       )}
-      <Phase3Cards />
+      <Phase3Cards filters={filters} />
     </div>
   );
 }

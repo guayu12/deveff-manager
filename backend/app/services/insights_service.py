@@ -222,14 +222,11 @@ def _predictability(pairs: Sequence[tuple[date, date | None]]) -> Predictability
     )
 
 
-def _build_flow(
+def build_predictability(
     scope: _Scope,
     requirements: Sequence[Requirement],
     events_by_req: dict[int, list[RequirementStageEvent]],
-) -> InsightsFlow:
-    by_stage: dict[str, list[DwellSample]] = defaultdict(list)
-    entered: set[int] = set()
-    completed: set[int] = set()
+) -> Predictability:
     test_pairs: list[tuple[Requirement, date]] = []
     release_pairs: list[tuple[date, date | None]] = []
 
@@ -237,16 +234,6 @@ def _build_flow(
         events = sorted(
             events_by_req.get(req.id, []), key=lambda e: (ensure_utc(e.occurred_at), e.id)
         )
-        for sample in replay_dwell_samples(events):
-            if sample.stage != "completed" and scope.in_period(sample.end):
-                by_stage[sample.stage].append(sample)
-        for event in events:
-            if event.event_type != "enter" or not scope.in_period(event.occurred_at):
-                continue
-            if event.from_stage is None:
-                entered.add(req.id)
-            if event.to_stage == "completed":
-                completed.add(req.id)
         test_event = _first_event(events, DEV_CAPACITY_RELEASED_STAGES)
         if (
             test_event is not None
@@ -262,6 +249,45 @@ def _build_flow(
         ):
             plan = req.version.planned_release_date if req.version else None
             release_pairs.append((business_today(done_event.occurred_at), plan))
+
+    return Predictability(
+        test_vs_baseline=_predictability(
+            [(actual, r.initial_planned_test_date) for r, actual in test_pairs]
+        ),
+        test_vs_current_plan=_predictability(
+            [(actual, r.planned_test_date) for r, actual in test_pairs]
+        ),
+        release_vs_version_plan=_predictability(release_pairs),
+        plan_changed_count=sum(
+            1 for r, _ in test_pairs
+            if r.initial_planned_test_date
+            and r.planned_test_date
+            and r.initial_planned_test_date != r.planned_test_date
+        ),
+    )
+
+
+def _build_flow(
+    scope: _Scope,
+    requirements: Sequence[Requirement],
+    events_by_req: dict[int, list[RequirementStageEvent]],
+) -> InsightsFlow:
+    by_stage: dict[str, list[DwellSample]] = defaultdict(list)
+    entered: set[int] = set()
+    completed: set[int] = set()
+
+    for req in requirements:
+        events = events_by_req.get(req.id, [])
+        for sample in replay_dwell_samples(events):
+            if sample.stage != "completed" and scope.in_period(sample.end):
+                by_stage[sample.stage].append(sample)
+        for event in events:
+            if event.event_type != "enter" or not scope.in_period(event.occurred_at):
+                continue
+            if event.from_stage is None:
+                entered.add(req.id)
+            if event.to_stage == "completed":
+                completed.add(req.id)
 
     totals = {
         stage: sum(s.workdays for s in by_stage.get(stage, [])) for stage in NON_TERMINAL_STAGES
@@ -316,21 +342,7 @@ def _build_flow(
         ],
     )
 
-    predictability = Predictability(
-        test_vs_baseline=_predictability(
-            [(actual, r.initial_planned_test_date) for r, actual in test_pairs]
-        ),
-        test_vs_current_plan=_predictability(
-            [(actual, r.planned_test_date) for r, actual in test_pairs]
-        ),
-        release_vs_version_plan=_predictability(release_pairs),
-        plan_changed_count=sum(
-            1 for r, _ in test_pairs
-            if r.initial_planned_test_date
-            and r.planned_test_date
-            and r.initial_planned_test_date != r.planned_test_date
-        ),
-    )
+    predictability = build_predictability(scope, requirements, events_by_req)
     return InsightsFlow(
         stages=rows, efficiency=efficiency, throughput=throughput, predictability=predictability
     )
@@ -667,7 +679,7 @@ def _build_collaboration(
     )
 
 
-def build_insights_overview(
+def insights_scope(
     db: Session,
     *,
     period: InsightsPeriod = "30d",
@@ -676,7 +688,7 @@ def build_insights_overview(
     version_id: int | None = None,
     include_closed_backlog: bool = False,
     now: datetime | None = None,
-) -> InsightsOverviewResponse:
+) -> tuple[_Scope, InsightsFilters]:
     generated_at = ensure_utc(now or utcnow())
     start, end = resolve_insights_period(
         period, start_date, end_date, today=business_today(generated_at)
@@ -684,17 +696,6 @@ def build_insights_overview(
     scope = _Scope(db, start, end, version_id, include_closed_backlog)
     if version_id is not None and version_id not in scope.versions:
         raise LookupError("版本不存在。")
-
-    all_requirements = list(db.scalars(select(Requirement)))
-    requirements = [r for r in all_requirements if scope.in_scope(r.version_id)]
-    scoped_ids = {r.id for r in requirements}
-    events_by_req: dict[int, list[RequirementStageEvent]] = defaultdict(list)
-    for event in db.scalars(select(RequirementStageEvent)):
-        if event.requirement_id in scoped_ids:
-            events_by_req[event.requirement_id].append(event)
-    all_defects = list(db.scalars(select(Defect)))
-    defects = [d for d in all_defects if scope.in_scope(d.version_id)]
-    reqs_by_id = {r.id: r for r in all_requirements}
 
     filters = InsightsFilters(
         period=period,
@@ -708,6 +709,35 @@ def build_insights_overview(
         excluded_event_types=list(NON_FLOW_EVENT_TYPES),
         generated_at=generated_at,
     )
+    return scope, filters
+
+
+def build_insights_overview(
+    db: Session,
+    *,
+    period: InsightsPeriod = "30d",
+    start_date: date | None = None,
+    end_date: date | None = None,
+    version_id: int | None = None,
+    include_closed_backlog: bool = False,
+    now: datetime | None = None,
+) -> InsightsOverviewResponse:
+    scope, filters = insights_scope(
+        db, period=period, start_date=start_date, end_date=end_date, version_id=version_id,
+        include_closed_backlog=include_closed_backlog, now=now,
+    )
+    start, end, generated_at = filters.start_date, filters.end_date, filters.generated_at
+    all_requirements = list(db.scalars(select(Requirement)))
+    requirements = [r for r in all_requirements if scope.in_scope(r.version_id)]
+    scoped_ids = {r.id for r in requirements}
+    events_by_req: dict[int, list[RequirementStageEvent]] = defaultdict(list)
+    for event in db.scalars(select(RequirementStageEvent)):
+        if event.requirement_id in scoped_ids:
+            events_by_req[event.requirement_id].append(event)
+    all_defects = list(db.scalars(select(Defect)))
+    defects = [d for d in all_defects if scope.in_scope(d.version_id)]
+    reqs_by_id = {r.id: r for r in all_requirements}
+
     return InsightsOverviewResponse(
         filters=filters,
         flow=_build_flow(scope, requirements, events_by_req),

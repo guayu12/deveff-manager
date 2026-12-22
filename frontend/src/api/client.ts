@@ -1,5 +1,9 @@
 import type {
   AcpStatusResponse,
+  CalibrationOverviewResponse,
+  DevExSubmitRequest,
+  DevExSubmitResponse,
+  DevExSummaryResponse,
   AiReportGenerateRequest,
   AiReportResponse,
   DefectCreateRequest,
@@ -101,11 +105,11 @@ export class ApiError extends Error {
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
     },
-    ...init,
   });
 
   if (!res.ok) {
@@ -136,7 +140,36 @@ function insightsQuery(params: InsightsQueryParams): string {
   return query.toString();
 }
 
+function managerRequest(token?: string): RequestInit {
+  return {
+    cache: 'no-store',
+    redirect: 'error',
+    headers: token?.trim() ? { 'X-DevEff-Manager-Token': token.trim() } : {},
+  };
+}
+
 export const api = {
+  getCalibration: (params: InsightsQueryParams & { user_id?: number }, managerToken?: string) => {
+    const query = new URLSearchParams(insightsQuery(params));
+    if (params.user_id !== undefined) query.set('user_id', String(params.user_id));
+    return requestJson<CalibrationOverviewResponse>(
+      '/insights/calibration?' + query, managerRequest(managerToken),
+    );
+  },
+  getCalibrationMarkdown: (userId: number, params: InsightsQueryParams, managerToken?: string) =>
+    requestJson<InsightsMarkdownResponse>(
+      '/insights/calibration/' + userId + '/markdown?' + insightsQuery(params),
+      managerRequest(managerToken),
+    ),
+  getDevExSummary: (quarter?: string) =>
+    requestJson<DevExSummaryResponse>(
+      '/insights/devex' + (quarter ? '?' + new URLSearchParams({ quarter }) : ''),
+      { cache: 'no-store' },
+    ),
+  submitDevExPulse: (payload: DevExSubmitRequest) =>
+    requestJson<DevExSubmitResponse>('/insights/devex', {
+      method: 'POST', body: JSON.stringify(payload),
+    }),
   getSyncStatus: () => requestJson<SyncStatusResponse>('/sync/status'),
 
   triggerSync: (mode: TriggerableSyncMode, includeFinished?: boolean) =>

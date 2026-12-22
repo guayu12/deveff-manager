@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
-import { api } from './api/client';
+import { api, ApiError } from './api/client';
 import type { RequirementDetailResponse, ReworkTagRecord } from './api/types';
 
 function renderWithQueryClient() {
@@ -669,9 +669,16 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     expect(await screen.findByRole('button', { name: /站会日报/ })).toBeInTheDocument();
     expect(screen.queryByText(/结构化回传/)).not.toBeInTheDocument();
 
-    // Navigate to View B placeholder and verify ethical guardrail statement
+    // A member sees the privacy notice and unlock prompt, never the personal dossier.
+    vi.spyOn(api, 'getInsightsOverview').mockRejectedValue(new Error('offline'));
+    vi.spyOn(api, 'getCalibration').mockRejectedValue(new ApiError('仅管理者', 403));
+    vi.spyOn(api, 'getDevExSummary').mockResolvedValue({
+      quarter: '2026-Q4', available_quarters: ['2026-Q4'], min_anonymous_responses: 5, dimensions: [],
+    });
     fireEvent.click(screen.getByRole('button', { name: /视图 B/ }));
-    expect(screen.getByText(/严禁生成公开的个人效能排行榜或末位淘汰榜单/)).toBeInTheDocument();
+    expect(screen.getByText(/严禁公开比较个人表现或用于末位淘汰/)).toBeVisible();
+    expect(await screen.findByLabelText(/DEVEFF_MANAGER_TOKEN/)).toHaveAttribute('type', 'password');
+    expect(screen.queryByText('复杂度加权交付')).toBeNull();
   });
 
   it('finds unassigned tasks by local code after loading the workbench', async () => {

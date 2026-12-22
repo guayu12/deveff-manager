@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.core.constants import DefectSeverity, DefectStageFound, ReworkTagCode, StageName
+from app.core.constants import (
+    DefectSeverity,
+    DefectStageFound,
+    DevExDimension,
+    ReworkTagCode,
+    StageName,
+)
 from app.schemas import UtcDateTime
 
 InsightsPeriod = Literal["7d", "30d", "90d", "custom"]
@@ -284,3 +290,124 @@ class DeploymentResponse(BaseModel):
     is_unplanned_rework: bool
     deployed_at: UtcDateTime
     note: str | None
+
+
+class DifficultyCountRow(BaseModel):
+    tier: DifficultyBucket
+    count: int
+
+
+class CalibrationItemBrief(BaseModel):
+    requirement_id: int
+    external_id: str
+    title: str
+    version_code: str | None
+    difficulty: Literal["L", "XL"]
+
+
+class ComplexityDelivery(BaseModel):
+    completed_count: int
+    active_count: int
+    assessed_completed_count: int
+    unassessed_completed_count: int
+    weighted_delivery: float | None
+    difficulty_breakdown: list[DifficultyCountRow]
+    high_complexity_items: list[CalibrationItemBrief]
+
+
+class CalibrationQualityContext(BaseModel):
+    external_id: str
+    title: str
+    version_code: str | None
+    reopen_count: int
+    rework_tags_total: int
+    prod_escaped_count: int
+    hotfix_count: int
+
+
+class QualityRework(BaseModel):
+    completed_count: int
+    first_pass_count: int
+    first_pass_rate: float | None
+    reopen_events_count: int
+    rework_tag_counts: dict[ReworkTagCode, int]
+    prod_escaped_defects_count: int
+    hotfix_defects_count: int
+    context_items: list[CalibrationQualityContext]
+
+
+class CalibrationCreditTypeRow(CreditTypeRow):
+    label: str
+
+
+class CalibrationCollaboration(BaseModel):
+    credits_count: int
+    credits_weight_total: float
+    credits_by_type: list[CalibrationCreditTypeRow]
+    uat_support_resolved_count: int
+    uat_support_resolved_hours: float
+    reviewed_completed_count: int
+    cross_tested_completed_count: int
+
+
+class DeveloperCalibrationProfile(BaseModel):
+    user_id: int
+    employee_id: str
+    name: str
+    role: str
+    complexity_delivery: ComplexityDelivery
+    quality_rework: QualityRework
+    predictability: Predictability
+    collaboration: CalibrationCollaboration
+
+
+class CalibrationOverviewResponse(BaseModel):
+    filters: InsightsFilters
+    profiles: list[DeveloperCalibrationProfile]
+
+
+DevExQuarter = Annotated[str, Field(pattern=r"^[0-9]{4}-Q[1-4]$")]
+
+
+class DevExSubmitItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dimension: DevExDimension
+    score: int = Field(strict=True, ge=1, le=5)
+    comment: str | None = Field(default=None, max_length=500)
+
+
+class DevExSubmitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    quarter: DevExQuarter | None = None
+    items: list[DevExSubmitItem] = Field(min_length=1, max_length=4)
+
+    @model_validator(mode="after")
+    def distinct_dimensions(self) -> Self:
+        if len({item.dimension for item in self.items}) != len(self.items):
+            raise ValueError("每个维度只能提交一次。")
+        return self
+
+
+class DevExSubmitResponse(BaseModel):
+    quarter: str
+    submitted_count: int
+    submitted_date: date
+
+
+class DevExDimensionSummary(BaseModel):
+    dimension: DevExDimension
+    label: str
+    response_count: int
+    meets_threshold: bool
+    avg_score: float | None
+    score_distribution: dict[int, int] | None
+    comments: list[str]
+
+
+class DevExSummaryResponse(BaseModel):
+    quarter: str
+    available_quarters: list[str]
+    min_anonymous_responses: int
+    dimensions: list[DevExDimensionSummary]
