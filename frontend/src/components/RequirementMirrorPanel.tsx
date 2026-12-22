@@ -5,7 +5,7 @@ import { STAGE_LABELS, type RequirementDetailResponse, type MirrorLinkRequest } 
 
 export function RequirementMirrorPanel({ requirement, onOpenQueue }: {
   requirement: Pick<RequirementDetailResponse,
-    'source_kind' | 'mirror_summary' | 'current_stage' | 'id' | 'row_version'>;
+    'source_kind' | 'mirror_summary' | 'current_stage' | 'id' | 'external_id' | 'row_version'>;
   onOpenQueue?: () => void;
 }) {
   const [choosing, setChoosing] = useState(false);
@@ -16,11 +16,13 @@ export function RequirementMirrorPanel({ requirement, onOpenQueue }: {
   if (requirement.source_kind === 'linked_shenbing' && mirror) {
     return (
       <section aria-label="神兵镜像对照" className="flex flex-wrap items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-950">
+        <span>关联编号 {requirement.external_id}（不可修改）</span>
         <span>神兵镜像：{mirror.raw_stage || '未标注'}</span>
         <span>·</span>
         <span>本地实际：{STAGE_LABELS[requirement.current_stage]}</span>
         {mirror.version_code && <span>· {mirror.version_code}</span>}
         {mirror.owner_name && <span>· {mirror.owner_name}</span>}
+        <span>估算（人日）{mirror.estimation ?? '—'} → {mirror.mapped_difficulty ?? '未评估'}</span>
         {mirror.plan_date_warning && (
           <p className="w-full rounded-md bg-amber-100 px-2 py-1 text-xs text-amber-950">
             神兵计划日期异常：{mirror.plan_date_warning}。请以本地排期为准。

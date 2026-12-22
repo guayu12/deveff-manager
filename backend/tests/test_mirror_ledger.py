@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
 from app.collector import playwright_collector
 from app.collector.base import ScrapedRequirement
 from app.core.config import Settings
+from app.core.constants import map_estimation_to_difficulty
+from app.core.database import get_db
+from app.main import create_app
 from app.models import Requirement, RequirementStageEvent, ShenbingMirrorItem, UserIdentity, Version
 from app.services import mirror_merge_service
 from app.services.mirror_merge_service import (
@@ -902,3 +906,286 @@ def test_batch_refuses_activity_review_and_identifies_candidate(
     assert result.status_code == 409
     assert result.json()["detail"]["candidate_ids"] == [flagged["id"]]
     assert {row["id"] for row in _queue(client)} == {row["id"] for row in rows}
+
+
+@pytest.mark.parametrize(("estimation", "tier"), [
+    (None, None), ("", None), ("  ", None), ("0", None), ("-1", None), ("abc", None),
+    (True, None), (False, None), (float("nan"), None), (float("inf"), None),
+    ("-Infinity", None), ("1_2", None), ("1.5天左右", None),
+    (0.25, "XS"), (0.5, "XS"), ("0.5", "XS"), (0.6, "S"), (1.5, "S"), (2, "S"),
+    (2.5, "M"), (5, "M"), (6, "L"), (10, "L"), (10.5, "XL"), (15, "XL"),
+    ("1.5天", "S"), (" 2 人日 ", "S"), ("3d", "M"), ("6 D", "L"),
+])
+def test_map_estimation_to_difficulty(estimation, tier) -> None:
+    assert map_estimation_to_difficulty(estimation) == tier
+
+
+@pytest.mark.parametrize(("estimate", "tier", "weight"), [
+    (0, None, None), (1.5, "S", 1.0), (2, "S", 1.0), (11, "XL", 5.0), (None, None, None),
+])
+def test_collect_and_import_estimation(
+    db_session: Session, client: TestClient, estimate, tier, weight,
+) -> None:
+    items, unmapped, _ = playwright_collector.extract_items_from_xhr_payload(
+        [{"code": "#8100", "title": "来源估算", "status": "new", "estimation": estimate}],
+        {}, {}, {},
+    )
+    source, = items
+    raw = str(estimate) if estimate is not None else None
+    assert not unmapped and source.estimation == raw
+    _update(db_session, source)
+    assert db_session.scalar(select(ShenbingMirrorItem.estimation)) == raw
+    candidate, = _queue(client)
+    assert candidate["mirror"]["estimation"] == raw
+    assert candidate["mirror"]["mapped_difficulty"] == tier
+    imported = _resolve(client, candidate, "import_as_new")
+    assert imported.status_code == 200, imported.text
+    detail = client.get(f"/api/v1/requirements/{imported.json()['requirement_id']}").json()
+    assert (detail["difficulty"], detail["difficulty_weight"], detail["xl_split_warning"]) == (
+        tier, weight, tier == "XL",
+    )
+    assert detail["mirror_summary"]["estimation"] == raw
+    assert detail["mirror_summary"]["mapped_difficulty"] == tier
+
+
+def test_adopt_difficulty_and_protect_linked_identifiers(
+    db_session: Session, client: TestClient,
+) -> None:
+    source = ScrapedRequirement("#8101", "需求", "development", estimation="2")
+    other = ScrapedRequirement("#8102", "其他需求", "new")
+    req = Requirement(external_id=source.external_id, title=source.title,
+                      current_stage=source.stage)
+    db_session.add(req)
+    db_session.commit()
+    _update(db_session, source, other)
+    url = f"/api/v1/requirements/{req.id}"
+    rows = {row["mirror"]["external_id"]: row for row in _queue(client)}
+    conflict, new_item = rows[source.external_id], rows[other.external_id]
+    difficulty, = conflict["diff_json"]
+    assert (difficulty["field"], difficulty["local_value"], difficulty["mirror_value"]) == (
+        "difficulty", None, "S",
+    )
+    assert "神兵估算" in difficulty["raw_mirror_value"]
+    invalid = _resolve(client, conflict, "apply_mirror", selected_fields=["external_id"])
+    assert invalid.status_code == 422
+    assert client.patch(url, json={"external_id": "#9999"}).status_code == 422
+    other_mirror_id = new_item["mirror"]["id"]
+    assert client.patch(url, json={"shenbing_mirror_id": other_mirror_id}).status_code == 422
+    applied = _resolve(client, conflict, "apply_mirror", selected_fields=["difficulty"])
+    assert applied.status_code == 200
+    assert client.get(url).json()["difficulty"] == "S"
+
+    db_session.expire_all()
+    _update(db_session, replace(source, estimation=None), other)
+    assert client.get(url).json()["difficulty"] == "S"
+    assert all(row["candidate_type"] != "field_conflict" for row in _queue(client))
+
+    changed = replace(source, estimation="3d")
+    _update(db_session, changed, other)
+    conflict, = [row for row in _queue(client) if row["candidate_type"] == "field_conflict"]
+    difficulty, = conflict["diff_json"]
+    assert (difficulty["local_value"], difficulty["mirror_value"]) == ("S", "M")
+    assert _resolve(client, conflict, "keep_local").status_code == 200
+    db_session.expire_all()
+    _update(db_session, changed, other)
+    assert all(row["candidate_type"] != "field_conflict" for row in _queue(client))
+    _update(db_session, replace(changed, estimation="4d"), other)
+    conflict, = [row for row in _queue(client) if row["candidate_type"] == "field_conflict"]
+    assert _resolve(client, conflict, "apply_mirror").status_code == 200
+
+    mirror_id = conflict["mirror"]["id"]
+    link_url = f"{url}/link-shenbing"
+    assert client.post(link_url, json={"mirror_item_id": mirror_id}).status_code == 200
+    rebind = client.post(link_url, json={"mirror_item_id": other_mirror_id})
+    assert rebind.status_code == 409
+    detail = client.get(url).json()
+    assert (detail["external_id"], detail["shenbing_mirror_id"]) == (source.external_id, mirror_id)
+    assert (detail["difficulty"], detail["difficulty_weight"], detail["xl_split_warning"]) == (
+        "M", 1.8, False,
+    )
+
+
+def test_batch_adopts_mirror_fields_and_preserves_identifiers(
+    db_session: Session, client: TestClient,
+) -> None:
+    local_start, local_test = date(2026, 12, 5), date(2026, 12, 10)
+    source_start, source_test = date(2026, 12, 8), date(2026, 12, 12)
+    sources = [
+        ScrapedRequirement(
+            f"#82{index}", f"需求 {index}", "uat_test", version_code="2026.12.0",
+            owner_account=f"developer-{index}", owner_name=f"主开发 {index}",
+            estimation=estimation, planned_start_date=source_start, planned_test_date=test_date,
+        )
+        for index, (estimation, test_date) in enumerate([
+            ("11", source_test), ("3", source_test), ("2", local_start),
+        ])
+    ]
+    db_session.add_all([
+        Requirement(external_id=item.external_id, title=item.title, current_stage="development",
+                    difficulty=tier, difficulty_weight=weight, xl_split_warning=tier == "XL",
+                    planned_start_date=local_start, planned_test_date=local_test,
+                    local_schedule_override=True)
+        for item, tier, weight in zip(sources, ("S", "XL", "XS"), (1.0, 5.0, 0.5), strict=True)
+    ])
+    db_session.commit()
+    _update(db_session, *sources)
+    rows = sorted(_queue(client), key=lambda row: row["id"])
+    assert all(row["candidate_type"] == "field_conflict" for row in rows)
+    response = client.post("/api/v1/merge-queue/batch-resolve", json={
+        "action": "apply_mirror", "candidate_ids": [row["id"] for row in rows],
+        "expected_decisions": {row["id"]: _version(row) for row in rows},
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["resolved_count"] == len(sources)
+    skipped, = response.json()["plan_dates_skipped_items"]
+    assert skipped["external_id"] == sources[-1].external_id and "晚于" in skipped["warning"]
+    assert _queue(client) == []
+    expected_tiers = (("XL", 5.0), ("M", 1.8), ("S", 1.0))
+    for row, source, (tier, weight) in zip(rows, sources, expected_tiers, strict=True):
+        detail = client.get(f"/api/v1/requirements/{row['requirement_id']}").json()
+        assert (detail["external_id"], detail["shenbing_mirror_id"]) == (
+            source.external_id, row["mirror"]["id"],
+        )
+        assert (detail["current_stage"], detail["version_code"], detail["owner_name"]) == (
+            source.stage, source.version_code, source.owner_name,
+        )
+        assert (detail["difficulty"], detail["difficulty_weight"], detail["xl_split_warning"]) == (
+            tier, weight, tier == "XL",
+        )
+        expected_dates = (
+            (local_start, local_test) if source is sources[-1] else (source_start, source_test)
+        )
+        assert (detail["planned_start_date"], detail["planned_test_date"]) == tuple(
+            day.isoformat() for day in expected_dates
+        )
+
+
+@pytest.mark.parametrize("case", [
+    "manual_review", "stale_token", "stale_row_version", "duplicate",
+    "new_item", "missing_from_source", "invalid_dates",
+])
+def test_batch_apply_rejects_invalid_decision_atomically(
+    db_session: Session, client: TestClient, case: str,
+) -> None:
+    valid = ScrapedRequirement(
+        "#8301", "先处理的需求", "uat_test", version_code="2026.12.0", estimation="3",
+        owner_account="developer-1", owner_name="开发一", project_id="p1",
+    )
+    invalid = ScrapedRequirement("#8302", "阻断整批的需求", "uat_test", project_id="p1")
+    if case == "manual_review":
+        invalid.activity_sync_error = "动态补采失败"
+    if case == "invalid_dates":
+        invalid.planned_start_date = date(2026, 12, 20)
+    db_session.add_all([
+        Requirement(external_id=item.external_id, title=item.title, current_stage="development",
+                    planned_test_date=date(2026, 12, 19))
+        for item in ([valid] if case == "new_item" else [valid, invalid])
+    ])
+    db_session.commit()
+    _update(db_session, valid, invalid)
+    if case == "missing_from_source":
+        _update(db_session, valid)
+    rows = {row["mirror"]["external_id"]: row for row in _queue(client)}
+    first, blocked = rows[valid.external_id], rows[invalid.external_id]
+    candidate_ids = [first["id"], blocked["id"]]
+    decisions = {row["id"]: _version(row) for row in (first, blocked)}
+    if case == "stale_token":
+        decisions[blocked["id"]]["decision_token"] = "0" * 64
+    if case == "stale_row_version":
+        decisions[blocked["id"]]["expected_local_row_version"] += 1
+    if case == "duplicate":
+        candidate_ids.append(blocked["id"])
+    if case == "invalid_dates":
+        assert first["id"] < blocked["id"]  # The valid row is already flushed when the date fails.
+    response = client.post("/api/v1/merge-queue/batch-resolve", json={
+        "action": "apply_mirror", "candidate_ids": candidate_ids, "expected_decisions": decisions,
+    })
+    assert response.status_code == (422 if case == "invalid_dates" else 409), response.text
+    offending, = response.json()["detail"]["offending_items"]
+    assert offending["external_id"] == invalid.external_id
+    assert {row["id"] for row in _queue(client)} == set(candidate_ids)
+    detail = client.get(f"/api/v1/requirements/{first['requirement_id']}").json()
+    assert detail["current_stage"] == "development"
+    assert (detail["difficulty"], detail["version_id"], detail["owner_id"]) == (None, None, None)
+    assert detail["row_version"] == first["expected_local_row_version"]
+    for model in (Version, UserIdentity, RequirementStageEvent):
+        assert db_session.scalar(select(func.count()).select_from(model)) == 0
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+def test_startup_refreshes_legacy_queue_before_serving_decisions(
+    db_engine: Engine, db_session: Session, monkeypatch: pytest.MonkeyPatch, batch: bool,
+) -> None:
+    app = create_app(db_engine)
+
+    def test_db() -> Iterator[Session]:
+        with Session(db_engine, autoflush=False, expire_on_commit=False) as session:
+            yield session
+
+    app.dependency_overrides[get_db] = test_db
+    sources = [
+        ScrapedRequirement("#8411", "阶段和难度", "uat_test", estimation="3"),
+        ScrapedRequirement("#8422", "待导入", "new", estimation="2"),
+        ScrapedRequirement("#8433", "仅难度", "development", estimation="11"),
+        ScrapedRequirement("#8444", "既有维持本地决定", "uat_test", estimation="2"),
+    ]
+    for item in (sources[0], sources[2], sources[3]):
+        tier = "S" if item.external_id == "#8444" else None
+        db_session.add(Requirement(
+            external_id=item.external_id, title=item.title, current_stage="development",
+            difficulty=tier,
+        ))
+    db_session.commit()
+
+    def by_number(client: TestClient) -> dict[str, dict]:
+        return {row["mirror"]["external_id"]: row for row in _queue(client)}
+
+    # Seed signatures and differences through the pre-estimation decision path.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(mirror_merge_service, "map_estimation_to_difficulty", lambda _: None)
+        _update(db_session, *sources)
+        with TestClient(app) as client:
+            old = by_number(client)
+            assert {field["field"] for field in old["#8411"]["diff_json"]} == {"current_stage"}
+            assert old["#8422"]["candidate_type"] == "new_item"
+            assert "#8433" not in old
+            assert _resolve(client, old["#8444"], "keep_local").status_code == 200
+
+    with TestClient(app) as client:
+        refreshed = by_number(client)
+        assert set(refreshed) == {"#8411", "#8422", "#8433"}
+        assert {field["field"] for field in refreshed["#8411"]["diff_json"]} == {
+            "current_stage", "difficulty",
+        }
+        assert refreshed["#8433"]["candidate_type"] == "field_conflict"
+        assert [field["field"] for field in refreshed["#8433"]["diff_json"]] == ["difficulty"]
+        for number in ("#8411", "#8422"):
+            assert refreshed[number]["decision_token"] != old[number]["decision_token"]
+        req_url = f"/api/v1/requirements/{refreshed['#8411']['requirement_id']}"
+        req = client.get(req_url).json()
+        assert (req["current_stage"], req["difficulty"]) == ("development", None)
+
+    with TestClient(app) as client:
+        assert by_number(client) == refreshed
+
+        def apply(row: dict):
+            if not batch:
+                return _resolve(client, row, "apply_mirror")
+            return client.post("/api/v1/merge-queue/batch-resolve", json={
+                "action": "apply_mirror", "candidate_ids": [row["id"]],
+                "expected_decisions": {row["id"]: _version(row)},
+            })
+
+        assert apply(old["#8411"]).status_code == 409
+        assert _resolve(client, old["#8422"], "import_as_new").status_code == 409
+        assert by_number(client) == refreshed
+        applied = apply(refreshed["#8411"])
+        assert applied.status_code == 200, applied.text
+        req = client.get(req_url).json()
+        assert (req["current_stage"], req["difficulty"]) == ("uat_test", "M")
+
+        imported = _resolve(client, refreshed["#8422"], "import_as_new")
+        assert imported.status_code == 200, imported.text
+        imported_id = imported.json()["requirement_id"]
+        assert client.get(f"/api/v1/requirements/{imported_id}").json()["difficulty"] == "S"
+        assert set(by_number(client)) == {"#8433"}

@@ -8,6 +8,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, selectinload
 
+from app.core.constants import map_estimation_to_difficulty
 from app.core.database import begin_immediate_if_sqlite, get_db
 from app.core.version_utils import classify_version_code
 from app.models import Requirement, ShenbingMirrorItem, SyncMergeCandidate, Version
@@ -252,13 +253,14 @@ def resolve(
 
 
 def _mirror_response(row: ShenbingMirrorItem, *, include_raw: bool) -> MirrorItemResponse:
-    excluded = {"revision", "plan_date_warning"}
+    excluded = {"revision", "plan_date_warning", "mapped_difficulty"}
     if not include_raw:
         excluded.update(("raw_json", "raw_activity_json"))
     return MirrorItemResponse.model_validate({
         **{field: getattr(row, field) for field in MirrorItemResponse.model_fields
            if field not in excluded},
         "revision": mirror_revision(row),
+        "mapped_difficulty": map_estimation_to_difficulty(row.estimation),
         "plan_date_warning": describe_plan_date_order_issue(
             row.planned_start_date, row.planned_test_date,
         ),

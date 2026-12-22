@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ApiError } from '../api/client';
 import { useMergeQueue, useResolveMerge, useResolveMergeBatch } from '../api/hooks';
-import { STAGE_LABELS, type LocalRequirementChoice, type MergeAction, type MergeCandidate, type MirrorField, type MergeResolve, type MergeValue, type SkippedPlanDates, type StageName } from '../api/types';
+import { STAGE_LABELS, type LocalRequirementChoice, type MergeAction, type MergeBatchResolve, type MergeCandidate, type MirrorField, type MergeResolve, type MergeValue, type SkippedPlanDates, type StageName } from '../api/types';
 import { WorkbenchDialog } from './WorkbenchDialog';
 
 const groups = [
@@ -15,7 +15,7 @@ const planDates = [
 ] as const;
 
 function displayValue(value: MergeValue, field: MirrorField | 'needs_manual_stage') {
-  if (value === null) return '—';
+  if (value === null) return field === 'difficulty' ? '未评估' : '—';
   if (typeof value === 'object') return [value.name, value.account].filter(Boolean).join(' · ') || '—';
   return field === 'current_stage' ? STAGE_LABELS[value as StageName] ?? value : value;
 }
@@ -72,6 +72,10 @@ function MergeCard({ item, locals, onResolve, disabled }: {
           {planDates.map(([key, label]) => (
             <div key={key}><dt>{label}</dt><dd className="font-medium">{item.mirror[key] ?? '—'}</dd></div>
           ))}
+          <div>
+            <dt>神兵估算（人日）</dt>
+            <dd className="font-medium">{item.mirror.estimation ?? '—'} → {item.mirror.mapped_difficulty ?? '未评估'}</dd>
+          </div>
         </dl>
       )}
       {item.candidate_type === 'field_conflict' && (
@@ -112,13 +116,13 @@ function MergeCard({ item, locals, onResolve, disabled }: {
           {selected.includes('version_code') && (
             <label className="block text-xs">
               <input type="checkbox" checked={keepChildren}
-                onChange={(event) => setKeepChildren(event.target.checked)} /> 保留未闭环缺陷和待办支持的原版本
+                onChange={(event) => setKeepChildren(event.target.checked)} /> 保留未闭环缺陷和待办支持的原版本（仅单条采用生效）
             </label>
           )}
           {selected.includes('current_stage') && (
             <label className="block text-xs">
               <input type="checkbox" checked={correction}
-                onChange={(event) => setCorrection(event.target.checked)} /> 作为阶段纠偏处理
+                onChange={(event) => setCorrection(event.target.checked)} /> 作为阶段纠偏处理（仅单条采用生效）
             </label>
           )}
           <div className="flex flex-wrap gap-2">
@@ -210,7 +214,7 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
       await query.refetch();
     }
   };
-  const batchAction = (action: 'import_as_new' | 'keep_local', rows: MergeCandidate[]) => {
+  const batchAction = (action: MergeBatchResolve['action'], rows: MergeCandidate[]) => {
     if (rows.length === 0 || rows.length > 500) {
       setConflict('每批请选择 1 至 500 条待合并项。');
       return;
@@ -304,7 +308,7 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
       {!!skippedDates.length && (
         <div role="status" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
           <div className="flex items-start justify-between gap-2">
-            <p>以下需求已导入，计划日期已跳过。请在本地需求抽屉补正排期。</p>
+            <p>以下需求的神兵计划日期已跳过。请在本地需求抽屉核对排期。</p>
             <button type="button" className={button} onClick={() => setSkippedDates([])}>关闭提示</button>
           </div>
           <ul className="list-disc space-y-1 pl-5">
@@ -336,14 +340,24 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
       {groups.map(([kind, label]) => {
         const rows = items.filter((row) => row.candidate_type === kind);
         if (!rows.length) return null;
+        const applyMirror = kind === 'field_conflict';
+        const needsReview = rows.some((row) => row.needs_manual_stage);
         return (
           <section className="space-y-2" key={kind}>
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-semibold">{label} · {rows.length}</h3>
-              <button type="button" className={button} disabled={disabled || rows.length > 500 || rows.some((row) => row.needs_manual_stage)}
-                onClick={() => batchAction('keep_local', rows)}>批量维持本地</button>
+              <button type="button" className={button} disabled={disabled || rows.length > 500 || needsReview}
+                onClick={() => batchAction(applyMirror ? 'apply_mirror' : 'keep_local', rows)}>
+                {applyMirror ? '批量采用神兵' : '批量维持本地'}
+              </button>
             </div>
+            {applyMirror && (
+              <p className="text-xs text-slate-600">
+                批量采用将按神兵镜像更新本组所有可合并字段（默认按正常流转并迁移未闭环子项，包括已手动调整的计划日期；如需阶段纠偏或保留原版本请先逐条处理）。
+              </p>
+            )}
             {rows.length > 500 && <p className="text-xs">超过 500 项，请逐条确认。</p>}
+            {needsReview && <p className="text-xs text-amber-800">来源阶段待核对，请逐条处理。</p>}
             {rows.map(renderCard)}
           </section>
         );

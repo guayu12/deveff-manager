@@ -26,8 +26,10 @@ from app.api import (
 )
 from app.collector.sync_runner import recover_stale_running_syncs
 from app.core.config import get_settings
+from app.core.database import begin_immediate_if_sqlite
 from app.core.database import engine as default_engine
 from app.core.security import verify_local_mutation_origin
+from app.services.mirror_merge_service import reconcile_mirror_with_workbench
 
 
 def create_app(db_engine: Engine | None = None) -> FastAPI:
@@ -42,13 +44,18 @@ def create_app(db_engine: Engine | None = None) -> FastAPI:
                 conn.execute(text("PRAGMA journal_mode=WAL;"))
                 conn.execute(text("PRAGMA foreign_keys=ON;"))
                 conn.execute(text("PRAGMA busy_timeout=5000;"))
-            has_sync_runs = inspect(conn).has_table("sync_runs")
-        if has_sync_runs:
-            startup_session = sessionmaker(
-                bind=active_engine, autoflush=False, autocommit=False, expire_on_commit=False
-            )
+            tables = set(inspect(conn).get_table_names())
+        startup_session = sessionmaker(
+            bind=active_engine, autoflush=False, autocommit=False, expire_on_commit=False
+        )
+        if "sync_runs" in tables:
             with startup_session() as db:
                 recover_stale_running_syncs(db)
+        if {"shenbing_mirror_items", "sync_merge_candidates", "requirements"} <= tables:
+            # Persist refreshed decisions before serving the first queue request.
+            with startup_session() as db, begin_immediate_if_sqlite(db):
+                reconcile_mirror_with_workbench(db)
+                db.commit()
         yield
 
     app = FastAPI(

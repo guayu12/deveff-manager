@@ -15,7 +15,12 @@ from sqlalchemy.orm import Session
 
 from app.collector.base import ScrapedRequirement
 from app.collector.identity import resolve_or_create_user
-from app.core.constants import DIFFICULTY_WEIGHTS, DifficultyTier, StageName
+from app.core.constants import (
+    DIFFICULTY_WEIGHTS,
+    DifficultyTier,
+    StageName,
+    map_estimation_to_difficulty,
+)
 from app.core.redaction import sanitize_log_text, sanitize_payload, sanitize_url
 from app.core.time_utils import business_today, ensure_utc, utcnow
 from app.models import (
@@ -43,6 +48,7 @@ FIELD_LABELS = {
     "current_stage": "阶段",
     "version_code": "版本",
     "owner": "主开发",
+    "difficulty": "开发难度",
     "planned_start_date": "计划开始",
     "planned_test_date": "计划提测",
 }
@@ -211,6 +217,7 @@ def _source_values(mirror: ShenbingMirrorItem) -> dict[str, Any]:
         "current_stage": mirror.mapped_stage,
         "version_code": mirror.version_code,
         "owner": {"account": mirror.owner_account, "name": mirror.owner_name},
+        "difficulty": map_estimation_to_difficulty(mirror.estimation),
         **{field: getattr(mirror, field) for field in PLAN_FIELDS},
     }
 
@@ -277,9 +284,15 @@ def mirror_revision(mirror: ShenbingMirrorItem) -> str:
     })
 
 
-def _candidate_signature(mirror: ShenbingMirrorItem) -> str:
+def _candidate_signature(mirror: ShenbingMirrorItem, *, include_estimation: bool) -> str:
+    values = _source_values(mirror)
+    if include_estimation and values["difficulty"] is not None:
+        values["estimation"] = mirror.estimation
+    else:
+        # Keep earlier field-only decisions valid when there is no difficulty conflict.
+        del values["difficulty"]
     return _signature({
-        **_source_values(mirror), "raw_stage": mirror.raw_stage,
+        **values, "raw_stage": mirror.raw_stage,
         "is_completed_or_archived": mirror.is_completed_or_archived,
         "owner_source": mirror.owner_source, "developer_count": mirror.developer_count,
         "activity_pending": mirror.activity_sync_error is not None,
@@ -324,6 +337,7 @@ def build_diff(db: Session, req: Requirement, mirror: ShenbingMirrorItem) -> lis
         "current_stage": req.current_stage,
         "version_code": req.version.code if req.version else None,
         "owner": local_owner,
+        "difficulty": req.difficulty,
         **{field: getattr(req, field) for field in PLAN_FIELDS},
     }
     warning = describe_plan_date_order_issue(*(getattr(mirror, field) for field in PLAN_FIELDS))
@@ -346,12 +360,15 @@ def build_diff(db: Session, req: Requirement, mirror: ShenbingMirrorItem) -> lis
         evidence, _, time_note = (None, None, None)
         if field == "current_stage" and mirror.raw_activity_json:
             evidence, _, time_note = _stage_evidence(mirror, latest_local_stage_time(db, req))
+        raw_mirror_value = mirror.raw_stage if field == "current_stage" else None
+        if field == "difficulty":
+            raw_mirror_value = f"{value}（神兵估算 {mirror.estimation}，单位为人日）"
         diff = {
             "field": field,
             "label": FIELD_LABELS[field],
             "local_value": local_value,
             "mirror_value": value,
-            "raw_mirror_value": mirror.raw_stage if field == "current_stage" else None,
+            "raw_mirror_value": raw_mirror_value,
             "activity_occurred_at": evidence.isoformat() if evidence else None,
             "activity_time_note": time_note,
             "local_schedule_override": field in PLAN_FIELDS and req.local_schedule_override,
@@ -407,13 +424,15 @@ def reconcile_mirror_with_workbench(db: Session) -> None:
             signature = _signature(kind)
         elif req is None:
             kind = "new_item"
-            signature = _candidate_signature(mirror)
+            signature = _candidate_signature(mirror, include_estimation=True)
         else:
-            signature = _candidate_signature(mirror)
+            diff = build_diff(db, req, mirror)
+            signature = _candidate_signature(
+                mirror, include_estimation=any(row["field"] == "difficulty" for row in diff),
+            )
             old_conflict = candidates.get((mirror.id, "field_conflict"))
             if old_conflict and old_conflict.suppressed_signature != signature:
                 old_conflict.suppressed_signature = None
-            diff = build_diff(db, req, mirror)
             if not diff:
                 continue
             kind = "field_conflict"
@@ -425,6 +444,13 @@ def reconcile_mirror_with_workbench(db: Session) -> None:
             db.add(candidate)
         candidate.requirement = req
         if candidate.suppressed_signature == signature and candidate.status == "kept_local":
+            continue
+        if (
+            candidate.status == "pending"
+            and candidate.mirror_signature == signature
+            and candidate.suppressed_signature is None
+            and candidate.diff_json == diff
+        ):
             continue
         candidate.diff_json = diff
         candidate.mirror_signature = signature
@@ -573,6 +599,7 @@ def _as_scraped(mirror: ShenbingMirrorItem) -> ScrapedRequirement:
         **{field: getattr(mirror, field) for field in _SOURCE_FIELDS},
         stage=cast(StageName | None, mirror.mapped_stage),
         stage_raw=mirror.raw_stage,
+        difficulty=map_estimation_to_difficulty(mirror.estimation),
         source_url=mirror.source_url,
         stage_entered_at=timestamp,
         source_occurred_at=baseline_time or source,
@@ -640,6 +667,11 @@ def _apply_fields(
                 shenbing_account=mirror.owner_account,
                 name=mirror.owner_name,
             )
+        elif field == "difficulty":
+            mapped = cast(DifficultyTier, observed_fields["difficulty"])
+            req.difficulty = mapped
+            req.difficulty_weight = DIFFICULTY_WEIGHTS[mapped]
+            req.xl_split_warning = mapped == "XL"
         elif field == "current_stage" and mirror.mapped_stage:
             local_at = latest_local_stage_time(db, req)
             evidence, timestamp, _ = _stage_evidence(mirror, local_at)
@@ -803,7 +835,9 @@ def resolve_candidate(
     elif req is None:
         raise MergeConflict("本地需求已不存在。")
     elif action == "apply_mirror":
-        if fields is not None and set(fields).intersection(PLAN_FIELDS):
+        if fields is None:
+            warning = describe_plan_date_order_issue(*(getattr(mirror, f) for f in PLAN_FIELDS))
+        elif set(fields).intersection(PLAN_FIELDS):
             validate_plan_dates(*(getattr(mirror, field) for field in PLAN_FIELDS))
         available = {
             row["field"] for row in build_diff(db, req, mirror) if row["field"] in FIELD_LABELS

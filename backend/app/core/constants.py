@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from math import isfinite
 from typing import Literal, TypedDict
 
 StageName = Literal["new", "tech_review", "development", "uat_test", "uat_acceptance", "completed"]
@@ -76,6 +77,36 @@ DIFFICULTY_WEIGHTS: dict[DifficultyTier, float] = {
     "L": 3.0,
     "XL": 5.0,
 }
+
+
+def map_estimation_to_difficulty(estimation: str | int | float | None) -> DifficultyTier | None:
+    """Map the Shenbing estimate in person-days to an assessed tier."""
+    if estimation is None or isinstance(estimation, bool):
+        return None
+    if isinstance(estimation, str):
+        estimation = estimation.strip().lower()
+        for unit in ("人日", "天", "d"):
+            if estimation.endswith(unit):
+                estimation = estimation.removesuffix(unit).strip()
+                break
+        if "_" in estimation:
+            return None
+    try:
+        days = float(estimation)
+    except (ValueError, OverflowError):
+        return None
+    if not isfinite(days) or days <= 0:
+        return None
+    if days <= 0.5:
+        return "XS"
+    if days <= 2:
+        return "S"
+    if days <= 5:
+        return "M"
+    if days <= 10:
+        return "L"
+    return "XL"
+
 
 # Stage-specific stall thresholds in business workdays (Mon-Fri, Asia/Shanghai)
 STAGE_STALL_WORKDAYS: dict[str, float] = {

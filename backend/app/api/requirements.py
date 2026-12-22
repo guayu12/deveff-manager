@@ -17,6 +17,7 @@ from app.core.constants import (
     DifficultyTier,
     ReworkTagEntry,
     StageName,
+    map_estimation_to_difficulty,
 )
 from app.core.database import begin_immediate_if_sqlite, get_db
 from app.core.time_utils import ensure_utc, utcnow
@@ -123,6 +124,8 @@ def _to_requirement_detail(req: Requirement, db: Session) -> RequirementDetailRe
         summary = MirrorSummary(
             raw_stage=mirror.raw_stage, mapped_stage=cast(StageName | None, mirror.mapped_stage),
             owner_name=mirror.owner_name, version_code=mirror.version_code,
+            estimation=mirror.estimation,
+            mapped_difficulty=map_estimation_to_difficulty(mirror.estimation),
             last_synced_at=mirror.last_synced_at, has_pending_conflict=has_conflict,
             plan_date_warning=describe_plan_date_order_issue(
                 mirror.planned_start_date, mirror.planned_test_date,

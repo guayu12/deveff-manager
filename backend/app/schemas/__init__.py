@@ -388,6 +388,8 @@ class MirrorSummary(BaseModel):
     plan_date_warning: str | None = None
     owner_name: str | None
     version_code: str | None
+    estimation: str | None
+    mapped_difficulty: DifficultyTier | None
     last_synced_at: UtcDateTime
     has_pending_conflict: bool
 
@@ -607,7 +609,7 @@ class VersionPatch(BaseModel):
 
 
 MirrorField = Literal[
-    "current_stage", "version_code", "owner",
+    "current_stage", "version_code", "owner", "difficulty",
     "planned_start_date", "planned_test_date",
 ]
 MergeAction = Literal[
@@ -650,7 +652,7 @@ class MergeResolve(MergeDecisionVersion):
 
 
 class MergeBatchResolve(BaseModel):
-    action: Literal["import_as_new", "keep_local"]
+    action: Literal["import_as_new", "apply_mirror", "keep_local"]
     candidate_ids: list[Annotated[int, Field(ge=1, le=2**63 - 1)]] = Field(
         min_length=1, max_length=500,
     )
@@ -697,6 +699,7 @@ class MirrorItemResponse(BaseModel):
     cross_tester_name: str | None
     priority: str | None
     estimation: str | None
+    mapped_difficulty: DifficultyTier | None
     due_date: date | None
     planned_start_date: date | None
     planned_test_date: date | None

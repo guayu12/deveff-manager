@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiError, api } from '../api/client';
 import type { MergeCandidate, MirrorItem, RequirementDetailResponse } from '../api/types';
 import { CreateLocalRequirementModal } from './CreateLocalRequirementModal';
 import { MergeQueueModal } from './MergeQueueModal';
+import { RequirementDrawer } from './RequirementDrawer';
 import { RequirementMirrorPanel } from './RequirementMirrorPanel';
 import { SyncStatusBar } from './SyncStatusBar';
 
@@ -14,13 +15,14 @@ const mirror: MirrorItem = {
   raw_stage: 'UAT测试中', mapped_stage: 'uat_test', last_synced_at: '2026-12-17T08:00:00Z',
   owner_name: null, owner_account: null, version_code: 'v3', version_name: null, version_status: null,
   code_reviewer_account: null, code_reviewer_name: null, cross_tester_account: null, cross_tester_name: null,
-  priority: null, estimation: null, due_date: null, planned_start_date: null, planned_test_date: null,
+  priority: null, estimation: null, mapped_difficulty: null,
+  due_date: null, planned_start_date: null, planned_test_date: null,
   is_completed_or_archived: false, source_url: null,
   sync_state: 'active', is_ignored: false,
 };
 
 function show(view: ReactElement) {
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     {view}
   </QueryClientProvider>);
 }
@@ -45,6 +47,11 @@ it('sends the checked mirror fields with the displayed conflict signature', asyn
   const resolve = vi.spyOn(api, 'resolveMerge').mockResolvedValue({ ...row, status: 'applied' });
   show(<MergeQueueModal onClose={() => {}} />);
   expect(await screen.findByText('研发中')).toBeVisible();
+  expect(screen.getByRole('checkbox', { name: '保留未闭环缺陷和待办支持的原版本（仅单条采用生效）' })).toBeVisible();
+  expect(screen.getByRole('checkbox', { name: '作为阶段纠偏处理（仅单条采用生效）' })).toBeVisible();
+  expect(screen.getByText(
+    '批量采用将按神兵镜像更新本组所有可合并字段（默认按正常流转并迁移未闭环子项，包括已手动调整的计划日期；如需阶段纠偏或保留原版本请先逐条处理）。',
+  )).toBeVisible();
   fireEvent.click(screen.getByRole('checkbox', { name: '版本' }));
   fireEvent.click(screen.getByRole('button', { name: '采用神兵' }));
   await waitFor(() => expect(resolve).toHaveBeenCalledWith(8, {
@@ -77,7 +84,8 @@ it('links a local requirement using the selected source and current local versio
   vi.spyOn(api, 'getUnlinkedMirrors').mockResolvedValue([mirror]);
   const link = vi.spyOn(api, 'linkShenbing').mockResolvedValue({ id: 21 } as RequirementDetailResponse);
   show(<RequirementMirrorPanel requirement={{
-    id: 21, row_version: 3, source_kind: 'local_only', current_stage: 'development', mirror_summary: null,
+    id: 21, external_id: 'LOC-0001', row_version: 3, source_kind: 'local_only',
+    current_stage: 'development', mirror_summary: null,
   }} />);
   fireEvent.click(screen.getByRole('button', { name: '关联神兵需求' }));
   await screen.findByRole('option', { name: '#9006 · 同步样本' });
@@ -305,7 +313,7 @@ it.each(['single', 'batch'])('keeps a dismissible warning after a %s import', as
   }
   expect(await screen.findByText(`#9006（同步样本）：${warning}`)).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
-  expect(screen.queryByText(/以下需求已导入/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/以下需求的神兵计划日期已跳过/)).not.toBeInTheDocument();
 });
 
 it('formats application failures using the visible card number and title', async () => {
@@ -318,6 +326,84 @@ it('formats application failures using the visible card number and title', async
   await expect(api.resolveMerge(55, {
     action: 'apply_mirror', decision_token: 'reviewed', expected_local_row_version: 1,
   })).rejects.toThrow('#9006（同步样本）：提测晚于上线');
+});
+
+it.each([
+  ['field_conflict', '批量采用神兵', 'apply_mirror'],
+  ['missing_from_source', '批量维持本地', 'keep_local'],
+] as const)('uses the group action for %s and the current decision versions', async (kind, label, action) => {
+  const hasConflict = kind === 'field_conflict';
+  const conflict: MergeCandidate = {
+    id: 8, candidate_type: kind, requirement_id: 21, status: 'pending',
+    mirror: { ...mirror, estimation: '3d', mapped_difficulty: 'M' },
+    decision_token: 'reviewed', expected_local_row_version: 2, resolved_at: null, resolved_note: '',
+    diff_json: hasConflict ? [{
+      field: 'difficulty', label: '开发难度', local_value: null, mirror_value: 'M',
+      raw_mirror_value: 'M（神兵估算 3d，单位为人日）', activity_occurred_at: null,
+      local_schedule_override: false,
+    }] : [],
+  };
+  const source: MergeCandidate = {
+    ...conflict, id: 9, candidate_type: 'new_item', requirement_id: null, diff_json: [],
+    expected_local_row_version: null, mirror: { ...mirror, external_id: '#9007', estimation: '2', mapped_difficulty: 'S' },
+  };
+  vi.spyOn(api, 'getMergeQueue').mockResolvedValue({
+    items: [source, conflict], pending_total: 2, pending_new: 1,
+    pending_conflict: Number(hasConflict), pending_missing: Number(!hasConflict), local_requirements: [],
+  });
+  const resolve = vi.spyOn(api, 'resolveMergeBatch').mockResolvedValue({
+    resolved_count: 1, plan_dates_skipped_items: [],
+  });
+  show(<MergeQueueModal onClose={() => {}} />);
+  const batch = await screen.findByRole('button', { name: label });
+  expect(screen.queryByRole('button', {
+    name: hasConflict ? '批量维持本地' : '批量采用神兵',
+  })).not.toBeInTheDocument();
+  expect(screen.getByText('神兵估算（人日）')).toBeVisible();
+  expect(screen.getByText('2 → S')).toBeVisible();
+  if (hasConflict) {
+    expect(screen.getByText('开发难度')).toBeVisible();
+    expect(screen.getByText('未评估')).toBeVisible();
+    expect(screen.getByText(/神兵估算 3d/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '采用神兵' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '维持本地' })).toBeEnabled();
+  }
+  fireEvent.click(batch);
+  await waitFor(() => expect(resolve.mock.calls[0]?.[0]).toEqual({
+    action, candidate_ids: [8],
+    expected_decisions: { 8: { decision_token: 'reviewed', expected_local_row_version: 2 } },
+  }));
+});
+
+it('shows the linked card number and estimate as read-only in the requirement drawer', async () => {
+  vi.spyOn(api, 'listVersions').mockResolvedValue([]);
+  vi.spyOn(api, 'getRequirementTimeline').mockResolvedValue({
+    requirement: {
+      id: 21, external_id: '#9006', row_version: 3, title: '同步样本', summary: '',
+      source_kind: 'linked_shenbing', local_code: null, shenbing_mirror_id: mirror.id,
+      mirror_summary: { ...mirror, estimation: '2', mapped_difficulty: 'S', has_pending_conflict: true },
+      version_id: null, version_code: null, current_stage: 'development',
+      stage_entered_at: '2026-12-17T08:00:00Z', stage_dwell_hours: 0, stage_dwell_workdays: 0,
+      is_stalled: false, stall_reason: null, owner_id: null, owner_name: null,
+      code_reviewer_id: null, code_reviewer_name: null, cross_tester_id: null, cross_tester_name: null,
+      planned_start_date: null, planned_test_date: null, planned_release_date: null,
+      actual_release_date: null, local_schedule_override: false, difficulty: null,
+      difficulty_weight: null, xl_split_warning: false, xl_split_advice: null, is_blocked: false,
+      blocker_reason: null, blocker_next_action: null, blocker_next_check_date: null,
+      reopen_count: 0, repeat_reopen_review: false, source_url: null,
+      last_synced_at: mirror.last_synced_at, open_defect_count: 0,
+    },
+    events: [], defects: [], uat_support_items: [],
+    stage_durations_hours: { new: 0, tech_review: 0, development: 0, uat_test: 0, uat_acceptance: 0, completed: 0 },
+  });
+  const { container } = show(<RequirementDrawer requirementId={21} developers={[]} onClose={() => {}} />);
+  const panel = within(await screen.findByRole('region', { name: '神兵镜像对照' }));
+  expect(panel.getByText('关联编号 #9006（不可修改）')).toBeVisible();
+  expect(panel.getByText('估算（人日）2 → S')).toBeVisible();
+  expect(panel.queryByRole('textbox')).not.toBeInTheDocument();
+  expect(screen.queryByDisplayValue('#9006')).not.toBeInTheDocument();
+  expect(container.querySelector('[name="external_id"]')).toBeNull();
+  expect(screen.queryByRole('button', { name: '关联神兵需求' })).not.toBeInTheDocument();
 });
 
 it('formats standard FastAPI batch validation errors with field locations', async () => {

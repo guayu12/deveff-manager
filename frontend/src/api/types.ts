@@ -548,7 +548,7 @@ export interface AiReportResponse {
 }
 
 export type MirrorField =
-  | 'current_stage' | 'version_code' | 'owner'
+  | 'current_stage' | 'version_code' | 'owner' | 'difficulty'
   | 'planned_start_date' | 'planned_test_date';
 
 export type MergeAction =
@@ -561,6 +561,8 @@ export interface MirrorSummary {
   plan_date_warning?: string | null;
   owner_name: string | null;
   version_code: string | null;
+  estimation: string | null;
+  mapped_difficulty: DifficultyTier | null;
   last_synced_at: string;
   has_pending_conflict: boolean;
 }
@@ -586,7 +588,6 @@ export interface MirrorItem extends Omit<MirrorSummary, 'has_pending_conflict'> 
   cross_tester_account: string | null;
   cross_tester_name: string | null;
   priority: string | null;
-  estimation: string | null;
   due_date: string | null;
   planned_start_date: string | null;
   planned_test_date: string | null;
@@ -695,7 +696,7 @@ export interface MergeResolve extends MergeDecisionVersion {
 }
 
 export interface MergeBatchResolve {
-  action: 'import_as_new' | 'keep_local';
+  action: 'import_as_new' | 'apply_mirror' | 'keep_local';
   candidate_ids: number[];
   expected_decisions: Record<number, MergeDecisionVersion>;
 }
