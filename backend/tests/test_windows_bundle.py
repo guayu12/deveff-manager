@@ -330,7 +330,7 @@ def test_build_delta_overlay_preserves_existing_runtime_files(tmp_path: Path) ->
     release = tmp_path / "release"
     release.mkdir()
     checksum_file = release / "SHA256SUMS.txt"
-    baseline = "0" * 64 + "  release/old-probe.zip\n"
+    baseline = "0" * 64 + "  release/windows-local/old-probe.zip\n"
     checksum_file.write_text(baseline, encoding="ascii")
 
     bundle.build(source, release, delta=True)
@@ -375,4 +375,7 @@ def test_build_delta_overlay_preserves_existing_runtime_files(tmp_path: Path) ->
     assert old_runner.read_bytes() == (source / "deveff.bat").read_bytes()
     checksums = checksum_file.read_text(encoding="ascii")
     assert checksums.startswith(baseline)
-    assert f"{sha256(artifact.read_bytes()).hexdigest()}  release/{artifact.name}\n" in checksums
+    assert (
+        f"{sha256(artifact.read_bytes()).hexdigest()}  release/windows-local/{artifact.name}\n"
+        in checksums
+    )

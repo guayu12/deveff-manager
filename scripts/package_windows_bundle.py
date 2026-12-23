@@ -28,6 +28,7 @@ EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"
 VERSIONS = {"py312": "3.12", "py311": "3.11"}
 MANIFEST = "BUNDLE_MANIFEST.json"
 REQUIREMENTS = "backend/requirements-runtime.txt"
+DEFAULT_RELEASE_SUBDIR = "release/windows-local"
 MAX_PATH = 205
 
 DELTA_SOURCES = (
@@ -377,7 +378,7 @@ def write_checksums(scratch: Path, release: Path, checksums: dict[str, str]) -> 
         for line in lines if "  " in line
         for digest, path in (line.split("  ", 1),)
     }
-    entries.update({f"release/{name}": digest for name, digest in checksums.items()})
+    entries.update({f"{DEFAULT_RELEASE_SUBDIR}/{name}": digest for name, digest in checksums.items()})
     (scratch / current.name).write_text(
         "".join(f"{digest}  {path}\n" for path, digest in entries.items()),
         encoding="ascii",
@@ -469,7 +470,7 @@ def main() -> int:
                 summary = verify_archive(archive, expected_mode=args.expected_mode)
                 print(json.dumps(summary, indent=2))
         else:
-            build(ROOT, ROOT / "release", delta=args.delta)
+            build(ROOT, ROOT / DEFAULT_RELEASE_SUBDIR, delta=args.delta)
     except (OSError, ValueError, KeyError, BadZipFile, subprocess.CalledProcessError) as exc:
         if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
             print(exc.stderr, file=sys.stderr)
