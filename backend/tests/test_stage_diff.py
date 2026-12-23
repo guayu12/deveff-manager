@@ -5,15 +5,15 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.collector.base import ScrapedRequirement
-from app.collector.identity import resolve_or_create_user
-from app.collector.playwright_collector import normalize_stage
 from app.models import Requirement, RequirementStageEvent, UserIdentity
 from app.services.quality_service import has_ever_repeat_reopen, has_recent_repeat_reopen
 from app.services.stage_diff_service import (
     classify_stage_transition,
     sync_scraped_requirements,
 )
+from app.shenbing.identity import resolve_or_create_user
+from app.shenbing.parser import normalize_stage
+from app.shenbing.records import ScrapedRequirement
 
 
 def test_explicit_six_stage_transition_classification() -> None:

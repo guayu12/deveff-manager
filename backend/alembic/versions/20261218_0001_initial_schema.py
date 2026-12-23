@@ -14,6 +14,29 @@ depends_on = None
 
 def upgrade() -> None:
     op.create_table(
+        "accounts",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("username", sa.String(64), nullable=False),
+        sa.Column("password_hash", sa.String(160), nullable=False),
+        sa.Column("role", sa.String(16), nullable=False),
+        sa.Column("is_active", sa.Boolean(), nullable=False),
+        sa.CheckConstraint("role IN ('member', 'manager')", name=op.f("ck_accounts_account_role")),
+        sa.PrimaryKeyConstraint("id", name=op.f("pk_accounts")),
+        sa.UniqueConstraint("username", name=op.f("uq_accounts_username")),
+    )
+    op.create_table(
+        "sessions",
+        sa.Column("token_digest", sa.String(64), nullable=False),
+        sa.Column("account_id", sa.Integer(), nullable=False),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["account_id"], ["accounts.id"],
+            name=op.f("fk_sessions_account_id_accounts"), ondelete="CASCADE",
+        ),
+        sa.PrimaryKeyConstraint("token_digest", name=op.f("pk_sessions")),
+    )
+    op.create_index(op.f("ix_sessions_account_id"), "sessions", ["account_id"])
+    op.create_table(
         "devex_pulse_responses",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
         sa.Column("quarter", sa.String(length=16), nullable=False),
@@ -35,22 +58,29 @@ def upgrade() -> None:
     op.create_table(
         "sync_runs",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
-        sa.Column("mode", sa.String(length=32), nullable=False),
-        sa.Column("status", sa.String(length=32), nullable=False),
+        sa.Column("project_id", sa.String(64), nullable=False),
+        sa.Column("scope_id", sa.String(64), nullable=False),
+        sa.Column("batch_key", sa.String(64), nullable=False),
+        sa.Column("receipt_key", sa.String(64), nullable=True),
+        sa.Column("account_id", sa.Integer(), nullable=False),
+        sa.Column("status", sa.String(32), nullable=False),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("finished_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("total_fetched", sa.Integer(), nullable=False),
-        sa.Column("created_count", sa.Integer(), nullable=False),
-        sa.Column("updated_count", sa.Integer(), nullable=False),
-        sa.Column("reopen_detected_count", sa.Integer(), nullable=False),
         sa.Column("unmapped_count", sa.Integer(), nullable=False),
-        sa.Column("error_code", sa.String(length=64), nullable=True),
-        sa.Column("error_message", sa.Text(), nullable=True),
+        sa.Column("activity_failed_count", sa.Integer(), nullable=False),
+        sa.Column("error_code", sa.String(64), nullable=True),
+        sa.ForeignKeyConstraint(
+            ["account_id"], ["accounts.id"],
+            name=op.f("fk_sync_runs_account_id_accounts"), ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint(
+            "project_id", "scope_id", "receipt_key", name=op.f("uq_sync_runs_project_id"),
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_sync_runs")),
     )
-    op.create_index(op.f("ix_sync_runs_mode"), "sync_runs", ["mode"], unique=False)
-    op.create_index(op.f("ix_sync_runs_started_at"), "sync_runs", ["started_at"], unique=False)
-    op.create_index(op.f("ix_sync_runs_status"), "sync_runs", ["status"], unique=False)
+    op.create_index(op.f("ix_sync_runs_project_id"), "sync_runs", ["project_id"])
+    op.create_index(op.f("ix_sync_runs_status"), "sync_runs", ["status"])
     op.create_table(
         "users_identity_map",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -101,32 +131,6 @@ def upgrade() -> None:
     )
     op.create_index(op.f("ix_versions_status"), "versions", ["status"], unique=False)
     op.create_index(op.f("ix_versions_version_kind"), "versions", ["version_kind"], unique=False)
-    op.create_table(
-        "ai_reports",
-        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
-        sa.Column("report_type", sa.String(length=16), nullable=False),
-        sa.Column("title", sa.String(length=255), nullable=False),
-        sa.Column("period_start", sa.Date(), nullable=False),
-        sa.Column("period_end", sa.Date(), nullable=False),
-        sa.Column("version_id", sa.Integer(), nullable=True),
-        sa.Column("provider", sa.String(length=32), nullable=False),
-        sa.Column("acp_session_id", sa.String(length=128), nullable=True),
-        sa.Column("status", sa.String(length=32), nullable=False),
-        sa.Column("context_snapshot_json", sa.JSON(), nullable=True),
-        sa.Column("content_markdown", sa.Text(), nullable=False),
-        sa.Column("error_message", sa.Text(), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["version_id"],
-            ["versions.id"],
-            name=op.f("fk_ai_reports_version_id_versions"),
-            ondelete="SET NULL",
-        ),
-        sa.PrimaryKeyConstraint("id", name=op.f("pk_ai_reports")),
-    )
-    op.create_index(op.f("ix_ai_reports_created_at"), "ai_reports", ["created_at"], unique=False)
-    op.create_index(op.f("ix_ai_reports_report_type"), "ai_reports", ["report_type"], unique=False)
-    op.create_index(op.f("ix_ai_reports_version_id"), "ai_reports", ["version_id"], unique=False)
     op.create_table(
         "deployments",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -221,29 +225,6 @@ def upgrade() -> None:
         op.f("ix_shenbing_mirror_items_sync_state"),
         "shenbing_mirror_items",
         ["sync_state"],
-        unique=False,
-    )
-    op.create_table(
-        "shenbing_raw_snapshots",
-        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
-        sa.Column("sync_run_id", sa.Integer(), nullable=False),
-        sa.Column("capture_method", sa.String(length=32), nullable=False),
-        sa.Column("source_url", sa.String(length=512), nullable=False),
-        sa.Column("payload_json", sa.JSON(), nullable=True),
-        sa.Column("raw_text", sa.Text(), nullable=True),
-        sa.Column("captured_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["sync_run_id"],
-            ["sync_runs.id"],
-            name=op.f("fk_shenbing_raw_snapshots_sync_run_id_sync_runs"),
-            ondelete="CASCADE",
-        ),
-        sa.PrimaryKeyConstraint("id", name=op.f("pk_shenbing_raw_snapshots")),
-    )
-    op.create_index(
-        op.f("ix_shenbing_raw_snapshots_sync_run_id"),
-        "shenbing_raw_snapshots",
-        ["sync_run_id"],
         unique=False,
     )
     op.create_table(
@@ -502,6 +483,12 @@ def upgrade() -> None:
         sa.Column("suppressed_signature", sa.String(length=64), nullable=True),
         sa.Column("resolved_note", sa.Text(), nullable=False),
         sa.Column("resolved_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("resolved_by_account_id", sa.Integer(), nullable=True),
+        sa.ForeignKeyConstraint(
+            ["resolved_by_account_id"], ["accounts.id"],
+            name=op.f("fk_sync_merge_candidates_resolved_by_account_id_accounts"),
+            ondelete="RESTRICT",
+        ),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(
@@ -601,17 +588,17 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_table("sessions")
     op.drop_table("uat_support_items")
     op.drop_table("sync_merge_candidates")
     op.drop_table("requirement_stage_events")
     op.drop_table("defects")
     op.drop_table("collaboration_credits")
     op.drop_table("requirements")
-    op.drop_table("shenbing_raw_snapshots")
     op.drop_table("shenbing_mirror_items")
     op.drop_table("deployments")
-    op.drop_table("ai_reports")
     op.drop_table("versions")
     op.drop_table("users_identity_map")
     op.drop_table("sync_runs")
     op.drop_table("devex_pulse_responses")
+    op.drop_table("accounts")

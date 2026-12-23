@@ -18,7 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.constants import REWORK_TAG_LABELS_ZH, ReworkTagCode, ReworkTagEntry
+from app.core.constants import REWORK_TAG_LABELS_ZH, ReworkTagCode, ReworkTagEntry, SyncStatus
 from app.core.time_utils import business_today, utcnow
 from app.models.base import Base
 
@@ -150,6 +150,9 @@ class SyncMergeCandidate(Base):
     suppressed_signature: Mapped[str | None] = mapped_column(String(64))
     resolved_note: Mapped[str] = mapped_column(Text, default="")
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_by_account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT"),
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -284,7 +287,7 @@ class RequirementStageEvent(Base):
     to_stage: Mapped[str] = mapped_column(String(32), nullable=False)
     raw_stage: Mapped[str | None] = mapped_column(String(64), nullable=True)
     event_type: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
-    source: Mapped[str] = mapped_column(String(32), default="mcp_diff", nullable=False)
+    source: Mapped[str] = mapped_column(String(32), default="shenbing_diff", nullable=False)
     data_confidence: Mapped[str] = mapped_column(
         String(24), default="observed_diff", nullable=False
     )
@@ -401,49 +404,24 @@ class CollaborationCredit(Base):
 
 
 class SyncRun(Base):
-    """Audit log for Shenbing sync runs, including historical records."""
+    """A push attempt, with a unique receipt key only when the mirror was updated."""
 
     __tablename__ = "sync_runs"
+    __table_args__ = (UniqueConstraint("project_id", "scope_id", "receipt_key"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    mode: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
-    status: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
-    # Retain historical audit fields from the retired ACP import route.
-    started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, index=True, nullable=False
-    )
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    total_fetched: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    created_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    updated_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    reopen_detected_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    unmapped_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    snapshots: Mapped[list[ShenbingRawSnapshot]] = relationship(
-        back_populates="sync_run", cascade="all, delete-orphan"
-    )
-
-
-class ShenbingRawSnapshot(Base):
-    """Sanitized captured XHR JSON or accessibility snapshot for offline replay and tuning."""
-
-    __tablename__ = "shenbing_raw_snapshots"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    sync_run_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("sync_runs.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    capture_method: Mapped[str] = mapped_column(String(32), nullable=False)
-    source_url: Mapped[str] = mapped_column(String(512), default="", nullable=False)
-    payload_json: Mapped[dict[str, Any] | list[Any] | None] = mapped_column(JSON, nullable=True)
-    raw_text: Mapped[str | None] = mapped_column(Text, nullable=True)
-    captured_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
-    )
-
-    sync_run: Mapped[SyncRun] = relationship(back_populates="snapshots")
+    project_id: Mapped[str] = mapped_column(String(64), index=True)
+    scope_id: Mapped[str] = mapped_column(String(64))
+    batch_key: Mapped[str] = mapped_column(String(64))
+    receipt_key: Mapped[str | None] = mapped_column(String(64))
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    status: Mapped[SyncStatus] = mapped_column(String(32), index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    total_fetched: Mapped[int] = mapped_column(Integer, default=0)
+    unmapped_count: Mapped[int] = mapped_column(Integer, default=0)
+    activity_failed_count: Mapped[int] = mapped_column(Integer, default=0)
+    error_code: Mapped[str | None] = mapped_column(String(64))
 
 
 class DevExPulseResponse(Base):
@@ -496,29 +474,3 @@ class UatSupportItem(Base):
     version: Mapped[Version | None] = relationship(back_populates="uat_support_items")
     requirement: Mapped[Requirement | None] = relationship(back_populates="uat_support_items")
     assignee: Mapped[UserIdentity | None] = relationship(foreign_keys=[assignee_id])
-
-
-class AiReport(Base):
-    """Persisted Daily / Weekly / Monthly summaries generated via deterministic templates + ACP."""
-
-    __tablename__ = "ai_reports"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    report_type: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
-    title: Mapped[str] = mapped_column(String(255), nullable=False)
-    period_start: Mapped[date] = mapped_column(Date, nullable=False)
-    period_end: Mapped[date] = mapped_column(Date, nullable=False)
-    version_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("versions.id", ondelete="SET NULL"), index=True, nullable=True
-    )
-    provider: Mapped[str] = mapped_column(String(32), default="opencode_acp", nullable=False)
-    acp_session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    status: Mapped[str] = mapped_column(String(32), default="completed", nullable=False)
-    context_snapshot_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
-    content_markdown: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, index=True, nullable=False
-    )
-
-    version: Mapped[Version | None] = relationship()

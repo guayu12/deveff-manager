@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "DevEff 神兵同步",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "alarms",
+    "storage",
+    "scripting"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2CwKnJB8VM4j4lrm/28W/5IOUAdAnXONMIzRh/lskPzz7hyraot6KAXY2da5ueRgY2Yeq59/Pn5bBh7Cy6mD917mletx+jNgpkP3PJp7xxuxzd+TgJNriFvrsyFd0en4dL+kal05t1JtlHzpUzzwZRX4/4tuRUpzUgpL96qJKXreSX7nGLdK1bwPhoSKnWSH9ZaSMPYEc7qAXcl5/mJldqCjb6cLJAe9Nf+tQCjSFZKk3rWEC+vBTXZF9ATivH9w3s6BDyQGFPfxQQR+OVUivmtOAuj7LmUnDwhpTO9uBIcFiLfD2fwn+cEmc0YpoTjOg5oOa9Hlj7HS9Ips8m1cUQIDAQAB",
+  "description": "将神兵单项目全量同步到 DevEff 工作台。"
+}

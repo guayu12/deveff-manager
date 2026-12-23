@@ -52,7 +52,7 @@ export function RequirementMirrorPanel({ requirement, onOpenQueue }: {
             <select className="rounded border border-slate-300 bg-white p-1.5"
               value={target?.mirror_item_id ?? ''} onChange={(event) => {
                 const selected = mirrors.data?.find((item) => item.id === Number(event.target.value));
-                setTarget(selected ? {
+                setTarget(selected && requirement.row_version !== null ? {
                   mirror_item_id: selected.id, expected_row_version: requirement.row_version,
                   expected_mirror_signature: selected.revision,
                 } : undefined);

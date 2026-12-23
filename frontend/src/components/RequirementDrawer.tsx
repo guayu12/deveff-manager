@@ -39,6 +39,7 @@ import { RequirementMirrorPanel } from './RequirementMirrorPanel';
 import { DifficultyBadge, StageBadge } from './StageBadge';
 
 interface RequirementDrawerProps {
+  manager?: boolean;
   requirementId: number | null;
   developers: DeveloperBrief[];
   onClose: () => void;
@@ -66,13 +67,14 @@ export function RequirementDrawer({
   developers,
   onClose,
   onOpenQueue,
+  manager = false,
 }: RequirementDrawerProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const activeRequirement = useRef(requirementId);
   const titleId = useId();
   const { data, isLoading, isError, error } = useRequirementTimeline(requirementId);
 
-  const versions = useVersions(requirementId !== null);
+  const versions = useVersions(manager && requirementId !== null);
   const patchReq = usePatchRequirement();
   const createDefect = useCreateDefect();
   const patchDefect = usePatchDefectStatus();
@@ -125,6 +127,7 @@ export function RequirementDrawer({
   const saveTag = (undo?: ReworkTagRecord) => {
     if (!req || req.id !== requirementId || tags.isPending || patchReq.isPending) return;
     const rowVersion = req.row_version;
+    if (rowVersion === null) return;
     setTagStatus('');
     tags.mutate(undo
       ? { id: req.id, recordId: undo.id, rowVersion }
@@ -241,7 +244,7 @@ export function RequirementDrawer({
 
     // Build diff-only PATCH payload so unchanged current_stage is NEVER accidentally submitted
     const payload: RequirementPatchRequest = {
-      expected_row_version: baseline.row_version,
+      expected_row_version: baseline.row_version ?? undefined,
     };
     let hasChanges = false;
 
@@ -425,12 +428,12 @@ export function RequirementDrawer({
                   }}>载入最新数据</button>
               </div>
             )}
-            <RequirementMirrorPanel key={req.id} requirement={req}
+            {manager && <RequirementMirrorPanel key={req.id} requirement={req}
               onOpenQueue={onOpenQueue && (() => {
                 if (!isDirty || window.confirm('离开需求详情将丢失未保存修改，继续查看待合并项？')) {
                   onOpenQueue();
                 }
-              })} />
+              })} />}
             {/* Section 1: Shenbing Raw Summary */}
             <section className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
@@ -491,7 +494,7 @@ export function RequirementDrawer({
             </section>
 
             {/* Section 2: 1-Minute Difficulty Tagging, Blocker & Schedule Governance */}
-            <form onSubmit={handleSaveGovernance} className="space-y-4">
+            {manager ? <form onSubmit={handleSaveGovernance} className="space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
                   五档难度评估、外部阻塞与排期治理
@@ -767,10 +770,20 @@ export function RequirementDrawer({
                   <span>{patchReq.isPending ? '保存中…' : '保存治理变更'}</span>
                 </button>
               </div>
-            </form>
+            </form> : (
+              <section aria-label="需求排期" className="grid gap-1 text-xs text-slate-700 sm:grid-cols-2">
+                <p>所属版本：{req.version_code ?? '未分配'}</p>
+                <p>难度：{req.difficulty ?? '未评估'}</p>
+                <p>计划开始：{req.planned_start_date ?? '待排期'}</p>
+                <p>计划提测：{req.planned_test_date ?? '待排期'}</p>
+                <p>计划上线：{req.planned_release_date ?? '待排期'}</p>
+                <p>评审：{req.code_reviewer_name ?? '未分配'} · 交叉测试：{req.cross_tester_name ?? '未分配'}</p>
+              </section>
+            )}
 
             <section aria-label="返工标签（快捷记录）" className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
               <h2 className="font-semibold text-slate-900">返工标签（快捷记录）</h2>
+              {manager && <>
               <div className="flex flex-wrap gap-1.5">
                 {(Object.keys(REWORK_TAGS) as ReworkTagCode[]).map((tag) => (
                   <button
@@ -800,6 +813,7 @@ export function RequirementDrawer({
               {tags.error && tags.variables?.id === requirementId
                 && <p role="alert" className="text-rose-700">{tags.error.message}</p>}
               {tagStatus && <p role="status" className="text-emerald-800">{tagStatus}</p>}
+              </>}
               {tagRecords.length > 0 && (
                 <ul className="max-h-44 space-y-1 overflow-y-auto">
                   {[...tagRecords].reverse().map((record) => (
@@ -809,7 +823,7 @@ export function RequirementDrawer({
                         {new Date(record.recorded_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
                       </time>
                       {record.note && <span className="min-w-0 break-words text-slate-600">{record.note}</span>}
-                      {latestByTag.get(record.tag)?.id === record.id && (
+                      {manager && latestByTag.get(record.tag)?.id === record.id && (
                         <button
                           type="button" disabled={tags.isPending || patchReq.isPending}
                           aria-label={`撤销最新一次${REWORK_TAGS[record.tag]}返工`}
@@ -903,7 +917,7 @@ export function RequirementDrawer({
                 </h2>
               </div>
 
-              <form
+              {manager && <form
                 onSubmit={handleCreateDefect}
                 className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3"
               >
@@ -983,7 +997,7 @@ export function RequirementDrawer({
                     {defectError}
                   </div>
                 )}
-              </form>
+              </form>}
 
               <ul className="space-y-2">
                 {data.defects.map((defect) => (
@@ -1018,7 +1032,7 @@ export function RequirementDrawer({
                       </div>
                     </div>
 
-                    <select
+                    {manager ? <select
                       aria-label={`更新缺陷 ${defect.title} 状态`}
                       value={defect.status}
                       disabled={patchDefect.isPending}
@@ -1032,7 +1046,7 @@ export function RequirementDrawer({
                           {DEFECT_STATUS_LABELS[st]}
                         </option>
                       ))}
-                    </select>
+                    </select> : <span>{DEFECT_STATUS_LABELS[defect.status]}</span>}
                   </li>
                 ))}
               </ul>

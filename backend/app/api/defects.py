@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.constants import DefectSeverity, DefectStageFound
-from app.core.database import get_db
+from app.core.security import get_manager_write_db
 from app.core.time_utils import ensure_utc, utcnow
 from app.models import Defect
 from app.schemas import DefectResponse, DefectStatusPatchRequest
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/defects", tags=["defects"])
 def patch_defect_status(
     defect_id: int,
     payload: DefectStatusPatchRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_manager_write_db),
 ) -> DefectResponse:
     defect = db.scalar(
         select(Defect)

@@ -14,7 +14,7 @@ import {
 import { Phase3Cards } from '../components/insights/Phase3Cards';
 import { QualitySection } from '../components/insights/QualitySection';
 
-export function InsightsPage() {
+export function InsightsPage({ manager = false }: { manager?: boolean }) {
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
   const versions = useVersions(true);
   const overview = useInsightsOverview(toQueryParams(filters), customRangeValid(filters));
@@ -41,6 +41,7 @@ export function InsightsPage() {
           <FlowSection flow={data.flow} />
           <QualitySection quality={data.quality} />
           <DeliverySection
+            manager={manager}
             delivery={data.delivery}
             versions={versions.data ?? []}
             versionId={filters.versionId ? Number(filters.versionId) : null}
@@ -50,7 +51,7 @@ export function InsightsPage() {
           <CollaborationSection collaboration={data.collaboration} />
         </>
       )}
-      <Phase3Cards filters={filters} />
+      <Phase3Cards filters={filters} manager={manager} />
     </div>
   );
 }

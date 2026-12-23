@@ -19,9 +19,11 @@ from app.core.constants import (
     StageName,
     map_estimation_to_difficulty,
 )
-from app.core.database import begin_immediate_if_sqlite, get_db
+from app.core.database import get_db
+from app.core.security import get_current_account, get_manager_write_db
 from app.core.time_utils import ensure_utc, utcnow
 from app.models import (
+    Account,
     Defect,
     Requirement,
     RequirementStageEvent,
@@ -110,10 +112,12 @@ def _load_requirement_or_404(
     return req
 
 
-def _to_requirement_detail(req: Requirement, db: Session) -> RequirementDetailResponse:
+def _to_requirement_detail(
+    req: Requirement, db: Session, *, manager: bool = True,
+) -> RequirementDetailResponse:
     now = utcnow()
     stalled, stall_reason, dwell_wd = evaluate_stall_status(req, now=now)
-    mirror = req.shenbing_mirror
+    mirror = req.shenbing_mirror if manager else None
     summary = None
     if mirror is not None:
         has_conflict = db.scalar(select(SyncMergeCandidate.id).where(
@@ -133,7 +137,7 @@ def _to_requirement_detail(req: Requirement, db: Session) -> RequirementDetailRe
         )
     return RequirementDetailResponse(
         source_kind=cast(Literal["linked_shenbing", "local_only"], req.source_kind),
-        local_code=req.local_code, shenbing_mirror_id=req.shenbing_mirror_id,
+        local_code=req.local_code, shenbing_mirror_id=mirror.id if mirror else None,
         mirror_summary=summary,
         id=req.id,
         external_id=req.external_id,
@@ -161,7 +165,7 @@ def _to_requirement_detail(req: Requirement, db: Session) -> RequirementDetailRe
         initial_planned_start_date=req.initial_planned_start_date,
         initial_planned_test_date=req.initial_planned_test_date,
         actual_release_date=req.actual_release_date,
-        local_schedule_override=req.local_schedule_override,
+        local_schedule_override=req.local_schedule_override if manager else None,
         difficulty=cast(DifficultyTier, req.difficulty) if req.difficulty is not None else None,
         difficulty_weight=req.difficulty_weight,
         xl_split_warning=req.xl_split_warning,
@@ -172,9 +176,9 @@ def _to_requirement_detail(req: Requirement, db: Session) -> RequirementDetailRe
         blocker_next_check_date=req.blocker_next_check_date,
         reopen_count=req.reopen_count,
         repeat_reopen_review=has_recent_repeat_reopen(req.stage_events, as_of=now),
-        row_version=req.row_version,
+        row_version=req.row_version if manager else None,
         source_url=req.source_url,
-        last_synced_at=ensure_utc(req.last_synced_at) if req.last_synced_at else None,
+        last_synced_at=ensure_utc(req.last_synced_at) if manager and req.last_synced_at else None,
         open_defect_count=count_open_defects(req.defects),
     )
 
@@ -206,6 +210,7 @@ def list_requirements(
     source_kind: Literal["local_only", "linked_shenbing"] | None = None,
     include_archived: bool = False,
     db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
 ) -> list[LocalRequirementChoice]:
     stmt = select(Requirement)
     if not include_archived:
@@ -220,23 +225,26 @@ def list_requirements(
             Requirement.local_code.icontains(term, autoescape=True),
             Requirement.title.icontains(term, autoescape=True),
         ))
-    return [LocalRequirementChoice.model_validate(req) for req in db.scalars(
+    items = [LocalRequirementChoice.model_validate(req) for req in db.scalars(
         stmt.order_by(Requirement.id.desc())
     )]
+    if account.role == "member":
+        for item in items:
+            item.row_version = None
+    return items
 
 
 @router.post("", status_code=201)
 def post_local_requirement(
-    payload: LocalRequirementCreate, db: Session = Depends(get_db),
+    payload: LocalRequirementCreate, db: Session = Depends(get_manager_write_db),
 ) -> RequirementDetailResponse:
     try:
-        with begin_immediate_if_sqlite(db):
-            if payload.owner_id is not None and db.get(UserIdentity, payload.owner_id) is None:
-                raise HTTPException(404, "主开发不存在。")
-            if payload.version_id is not None and db.get(Version, payload.version_id) is None:
-                raise HTTPException(404, "版本不存在。")
-            req = create_local_requirement(db, LocalRequirement(**payload.model_dump()))
-            db.commit()
+        if payload.owner_id is not None and db.get(UserIdentity, payload.owner_id) is None:
+            raise HTTPException(404, "主开发不存在。")
+        if payload.version_id is not None and db.get(Version, payload.version_id) is None:
+            raise HTTPException(404, "版本不存在。")
+        req = create_local_requirement(db, LocalRequirement(**payload.model_dump()))
+        db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409, "本地任务编号已变化，请重试。") from exc
@@ -245,43 +253,43 @@ def post_local_requirement(
 
 @router.post("/{requirement_id}/link-shenbing")
 def post_link_shenbing(
-    requirement_id: int, payload: MirrorLinkRequest, db: Session = Depends(get_db),
+    requirement_id: int, payload: MirrorLinkRequest, db: Session = Depends(get_manager_write_db),
+    account: Account = Depends(get_current_account),
 ) -> RequirementDetailResponse:
     try:
-        with begin_immediate_if_sqlite(db):
-            reconcile_mirror_with_workbench(db)
-            req = _load_requirement_or_404(db, requirement_id)
-            if (
-                payload.expected_row_version is not None
-                and req.row_version != payload.expected_row_version
-            ):
-                raise MergeConflict("本地需求已变化，请刷新后重试。")
-            mirror = db.get(ShenbingMirrorItem, payload.mirror_item_id)
-            if mirror is None:
-                raise HTTPException(404, "镜像需求不存在。")
-            expected = payload.expected_mirror_signature
-            if expected is not None and mirror_revision(mirror) != expected:
-                raise MergeConflict("神兵镜像已变化，请刷新后重新选择。")
-            candidate = db.scalar(select(SyncMergeCandidate).where(
-                SyncMergeCandidate.mirror_item_id == mirror.id,
-                SyncMergeCandidate.candidate_type == "new_item",
-                SyncMergeCandidate.status == "pending",
-            ))
-            if candidate is not None:
-                resolve_candidate(
-                    db, candidate, "link_existing", target_requirement_id=req.id,
-                    fields=payload.apply_mirror_fields,
-                    migrate_open_children=payload.migrate_open_children,
-                    treat_as_correction=payload.treat_as_correction,
-                )
-            else:
-                link_shenbing(
-                    db, req, mirror, payload.apply_mirror_fields,
-                    migrate_open_children=payload.migrate_open_children,
-                    treat_as_correction=payload.treat_as_correction,
-                )
-            reconcile_mirror_with_workbench(db)
-            db.commit()
+        reconcile_mirror_with_workbench(db)
+        req = _load_requirement_or_404(db, requirement_id)
+        if (
+            payload.expected_row_version is not None
+            and req.row_version != payload.expected_row_version
+        ):
+            raise MergeConflict("本地需求已变化，请刷新后重试。")
+        mirror = db.get(ShenbingMirrorItem, payload.mirror_item_id)
+        if mirror is None:
+            raise HTTPException(404, "镜像需求不存在。")
+        expected = payload.expected_mirror_signature
+        if expected is not None and mirror_revision(mirror) != expected:
+            raise MergeConflict("神兵镜像已变化，请刷新后重新选择。")
+        candidate = db.scalar(select(SyncMergeCandidate).where(
+            SyncMergeCandidate.mirror_item_id == mirror.id,
+            SyncMergeCandidate.candidate_type == "new_item",
+            SyncMergeCandidate.status == "pending",
+        ))
+        if candidate is not None:
+            resolve_candidate(
+                db, candidate, "link_existing", account_id=account.id, target_requirement_id=req.id,
+                fields=payload.apply_mirror_fields,
+                migrate_open_children=payload.migrate_open_children,
+                treat_as_correction=payload.treat_as_correction,
+            )
+        else:
+            link_shenbing(
+                db, req, mirror, payload.apply_mirror_fields,
+                migrate_open_children=payload.migrate_open_children,
+                treat_as_correction=payload.treat_as_correction,
+            )
+        reconcile_mirror_with_workbench(db)
+        db.commit()
     except InvalidPlanDates as exc:
         db.rollback()
         raise HTTPException(422, str(exc)) from exc
@@ -298,166 +306,166 @@ def post_link_shenbing(
 def get_requirement(
     requirement_id: int,
     db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
 ) -> RequirementDetailResponse:
     req = _load_requirement_or_404(db, requirement_id)
-    return _to_requirement_detail(req, db)
+    return _to_requirement_detail(req, db, manager=account.role == "manager")
 
 
 @router.patch("/{requirement_id}", response_model=RequirementDetailResponse)
 def patch_requirement(
     requirement_id: int,
     payload: RequirementPatchRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_manager_write_db),
 ) -> RequirementDetailResponse:
-    with begin_immediate_if_sqlite(db):
-        req = _load_requirement_or_404(db, requirement_id)
-        fields_set = payload.model_fields_set
+    req = _load_requirement_or_404(db, requirement_id)
+    fields_set = payload.model_fields_set
 
-        # Optimistic concurrency guards (P1-04 / P1-7)
+    # Optimistic concurrency guards (P1-04 / P1-7)
+    if (
+        payload.expected_row_version is not None
+        and req.row_version != payload.expected_row_version
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"数据版本冲突（当前版本 v{req.row_version}，"
+                f"提交基于 v{payload.expected_row_version}），"
+                "请刷新需求详情后重试。"
+            ),
+        )
+    if payload.expected_stage is not None and req.current_stage != payload.expected_stage:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"阶段状态已变更（当前为 {req.current_stage}，"
+                f"提交基于 {payload.expected_stage}），"
+                "请刷新后确认再修改。"
+            ),
+        )
+
+    if payload.actor_id is not None and db.get(UserIdentity, payload.actor_id) is None:
+        raise HTTPException(status_code=400, detail=f"Actor {payload.actor_id} not found")
+
+    if "difficulty" in fields_set:
+        if payload.difficulty is None:
+            req.difficulty = None
+            req.difficulty_weight = None
+            req.xl_split_warning = False
+        else:
+            req.difficulty = payload.difficulty
+            req.difficulty_weight = DIFFICULTY_WEIGHTS[payload.difficulty]
+            req.xl_split_warning = payload.difficulty == "XL"
+
+    if "version_id" in fields_set:
+        version = (
+            db.get(Version, payload.version_id) if payload.version_id is not None else None
+        )
+        if payload.version_id is not None and version is None:
+            raise HTTPException(404, "版本不存在。")
+        change_requirement_version(
+            db, req, version, migrate_open_children=payload.migrate_open_children,
+        )
+
+    if "owner_id" in fields_set:
+        if payload.owner_id is not None and db.get(UserIdentity, payload.owner_id) is None:
+            raise HTTPException(status_code=400, detail=f"Owner {payload.owner_id} not found")
+        req.owner_id = payload.owner_id
+
+    if "code_reviewer_id" in fields_set:
         if (
-            payload.expected_row_version is not None
-            and req.row_version != payload.expected_row_version
+            payload.code_reviewer_id is not None
+            and db.get(UserIdentity, payload.code_reviewer_id) is None
         ):
             raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"数据版本冲突（当前版本 v{req.row_version}，"
-                    f"提交基于 v{payload.expected_row_version}），"
-                    "请刷新需求详情后重试。"
-                ),
+                status_code=400,
+                detail=f"Code reviewer {payload.code_reviewer_id} not found",
             )
-        if payload.expected_stage is not None and req.current_stage != payload.expected_stage:
+        req.code_reviewer_id = payload.code_reviewer_id
+        req.local_schedule_override = True
+
+    if "cross_tester_id" in fields_set:
+        if (
+            payload.cross_tester_id is not None
+            and db.get(UserIdentity, payload.cross_tester_id) is None
+        ):
             raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"阶段状态已变更（当前为 {req.current_stage}，"
-                    f"提交基于 {payload.expected_stage}），"
-                    "请刷新后确认再修改。"
-                ),
+                status_code=400, detail=f"Cross tester {payload.cross_tester_id} not found"
             )
+        req.cross_tester_id = payload.cross_tester_id
+        req.local_schedule_override = True
 
-        if payload.actor_id is not None and db.get(UserIdentity, payload.actor_id) is None:
-            raise HTTPException(status_code=400, detail=f"Actor {payload.actor_id} not found")
+    eff_start = (
+        payload.planned_start_date
+        if "planned_start_date" in fields_set
+        else req.planned_start_date
+    )
+    eff_test = (
+        payload.planned_test_date
+        if "planned_test_date" in fields_set
+        else req.planned_test_date
+    )
+    if fields_set.intersection({"planned_start_date", "planned_test_date"}):
+        try:
+            validate_plan_dates(eff_start, eff_test)
+        except InvalidPlanDates as exc:
+            raise HTTPException(422, str(exc)) from exc
 
-        if "difficulty" in fields_set:
-            if payload.difficulty is None:
-                req.difficulty = None
-                req.difficulty_weight = None
-                req.xl_split_warning = False
-            else:
-                req.difficulty = payload.difficulty
-                req.difficulty_weight = DIFFICULTY_WEIGHTS[payload.difficulty]
-                req.xl_split_warning = payload.difficulty == "XL"
+    if "planned_start_date" in fields_set:
+        req.planned_start_date = payload.planned_start_date
+        if req.initial_planned_start_date is None and payload.planned_start_date is not None:
+            req.initial_planned_start_date = payload.planned_start_date
+        req.local_schedule_override = True
+    if "planned_test_date" in fields_set:
+        req.planned_test_date = payload.planned_test_date
+        if req.initial_planned_test_date is None and payload.planned_test_date is not None:
+            req.initial_planned_test_date = payload.planned_test_date
+        req.local_schedule_override = True
+    if "actual_release_date" in fields_set:
+        req.actual_release_date = payload.actual_release_date
 
-        if "version_id" in fields_set:
-            version = (
-                db.get(Version, payload.version_id) if payload.version_id is not None else None
-            )
-            if payload.version_id is not None and version is None:
-                raise HTTPException(404, "版本不存在。")
-            change_requirement_version(
-                db, req, version, migrate_open_children=payload.migrate_open_children,
-            )
-
-        if "owner_id" in fields_set:
-            if payload.owner_id is not None and db.get(UserIdentity, payload.owner_id) is None:
-                raise HTTPException(status_code=400, detail=f"Owner {payload.owner_id} not found")
-            req.owner_id = payload.owner_id
-
-        if "code_reviewer_id" in fields_set:
-            if (
-                payload.code_reviewer_id is not None
-                and db.get(UserIdentity, payload.code_reviewer_id) is None
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Code reviewer {payload.code_reviewer_id} not found",
-                )
-            req.code_reviewer_id = payload.code_reviewer_id
-            req.local_schedule_override = True
-
-        if "cross_tester_id" in fields_set:
-            if (
-                payload.cross_tester_id is not None
-                and db.get(UserIdentity, payload.cross_tester_id) is None
-            ):
-                raise HTTPException(
-                    status_code=400, detail=f"Cross tester {payload.cross_tester_id} not found"
-                )
-            req.cross_tester_id = payload.cross_tester_id
-            req.local_schedule_override = True
-
-        eff_start = (
-            payload.planned_start_date
-            if "planned_start_date" in fields_set
-            else req.planned_start_date
+    # External blocker governance
+    if "is_blocked" in fields_set and payload.is_blocked is not None:
+        req.is_blocked = payload.is_blocked
+        if not payload.is_blocked:
+            req.blocker_reason = None
+            req.blocker_next_action = None
+            req.blocker_next_check_date = None
+    if "blocker_reason" in fields_set:
+        req.blocker_reason = payload.blocker_reason.strip() if payload.blocker_reason else None
+    if "blocker_next_action" in fields_set:
+        req.blocker_next_action = (
+            payload.blocker_next_action.strip() if payload.blocker_next_action else None
         )
-        eff_test = (
-            payload.planned_test_date
-            if "planned_test_date" in fields_set
-            else req.planned_test_date
-        )
-        if fields_set.intersection({"planned_start_date", "planned_test_date"}):
-            try:
-                validate_plan_dates(eff_start, eff_test)
-            except InvalidPlanDates as exc:
-                raise HTTPException(422, str(exc)) from exc
+    if "blocker_next_check_date" in fields_set:
+        req.blocker_next_check_date = payload.blocker_next_check_date
 
-        if "planned_start_date" in fields_set:
-            req.planned_start_date = payload.planned_start_date
-            if req.initial_planned_start_date is None and payload.planned_start_date is not None:
-                req.initial_planned_start_date = payload.planned_start_date
-            req.local_schedule_override = True
-        if "planned_test_date" in fields_set:
-            req.planned_test_date = payload.planned_test_date
-            if req.initial_planned_test_date is None and payload.planned_test_date is not None:
-                req.initial_planned_test_date = payload.planned_test_date
-            req.local_schedule_override = True
-        if "actual_release_date" in fields_set:
-            req.actual_release_date = payload.actual_release_date
-
-        # External blocker governance
-        if "is_blocked" in fields_set and payload.is_blocked is not None:
-            req.is_blocked = payload.is_blocked
-            if not payload.is_blocked:
-                req.blocker_reason = None
-                req.blocker_next_action = None
-                req.blocker_next_check_date = None
-        if "blocker_reason" in fields_set:
-            req.blocker_reason = payload.blocker_reason.strip() if payload.blocker_reason else None
-        if "blocker_next_action" in fields_set:
-            req.blocker_next_action = (
-                payload.blocker_next_action.strip() if payload.blocker_next_action else None
+    stage_changed = False
+    if payload.current_stage is not None and payload.current_stage != req.current_stage:
+        now = utcnow()
+        try:
+            stage_changed, _ = apply_stage_transition(
+                db,
+                req,
+                payload.current_stage,
+                source="manual",
+                occurred_at=now,
+                observed_at=now,
+                data_confidence="confirmed",
+                actor_id=payload.actor_id,
+                note=payload.note or "工作台人工状态修订",
             )
-        if "blocker_next_check_date" in fields_set:
-            req.blocker_next_check_date = payload.blocker_next_check_date
+        except InvalidStageTimeline as exc:
+            raise HTTPException(409, str(exc)) from exc
 
-        stage_changed = False
-        if payload.current_stage is not None and payload.current_stage != req.current_stage:
-            now = utcnow()
-            try:
-                stage_changed, _ = apply_stage_transition(
-                    db,
-                    req,
-                    payload.current_stage,
-                    source="manual",
-                    occurred_at=now,
-                    observed_at=now,
-                    data_confidence="confirmed",
-                    actor_id=payload.actor_id,
-                    note=payload.note or "工作台人工状态修订",
-                )
-            except InvalidStageTimeline as exc:
-                raise HTTPException(409, str(exc)) from exc
-
-        if not stage_changed:
-            req.row_version += 1
-        req.updated_at = utcnow()
-        if req.shenbing_mirror_id is not None:
-            db.flush()
-            db.expire(req, ["owner", "version"])
-            reconcile_mirror_with_workbench(db)
-        db.commit()
+    if not stage_changed:
+        req.row_version += 1
+    req.updated_at = utcnow()
+    if req.shenbing_mirror_id is not None:
+        db.flush()
+        db.expire(req, ["owner", "version"])
+        reconcile_mirror_with_workbench(db)
+    db.commit()
 
     # populate_existing=True prevents stale owner_name/code_reviewer_name after commit (P1-17)
     refreshed = _load_requirement_or_404(db, requirement_id, populate_existing=True)
@@ -489,44 +497,43 @@ def _save_rework_tags(
 
 @router.post("/{requirement_id}/rework-tags", status_code=201)
 def add_rework_tag(
-    requirement_id: int, payload: ReworkTagCreate, db: Session = Depends(get_db),
+    requirement_id: int, payload: ReworkTagCreate, db: Session = Depends(get_manager_write_db),
 ) -> RequirementDetailResponse:
-    with begin_immediate_if_sqlite(db):
-        req = _lock_rework_requirement(db, requirement_id, payload.expected_row_version)
-        now = utcnow()
-        entry: ReworkTagEntry = {
-            "id": uuid4().hex,
-            "tag": payload.tag,
-            "recorded_at": now.isoformat(),
-            "note": payload.note.strip(),
-        }
-        return _save_rework_tags(db, req, [*req.rework_tags_json, entry], now)
+    req = _lock_rework_requirement(db, requirement_id, payload.expected_row_version)
+    now = utcnow()
+    entry: ReworkTagEntry = {
+        "id": uuid4().hex,
+        "tag": payload.tag,
+        "recorded_at": now.isoformat(),
+        "note": payload.note.strip(),
+    }
+    return _save_rework_tags(db, req, [*req.rework_tags_json, entry], now)
 
 
 @router.delete("/{requirement_id}/rework-tags/{tag_record_id}")
 def undo_rework_tag(
     requirement_id: int, tag_record_id: str,
     expected_row_version: Annotated[int | None, Query(ge=1)] = None,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_manager_write_db),
 ) -> RequirementDetailResponse:
-    with begin_immediate_if_sqlite(db):
-        req = _lock_rework_requirement(db, requirement_id, expected_row_version)
-        records = req.rework_tags_json
-        selected = next((record for record in records if record["id"] == tag_record_id), None)
-        if selected is None:
-            raise HTTPException(404, "返工记录不存在。")
-        latest = next(record for record in reversed(records) if record["tag"] == selected["tag"])
-        if latest["id"] != tag_record_id:
-            raise HTTPException(409, "只能撤销该类最新一次返工。")
-        return _save_rework_tags(
-            db, req, [record for record in records if record["id"] != tag_record_id], utcnow(),
-        )
+    req = _lock_rework_requirement(db, requirement_id, expected_row_version)
+    records = req.rework_tags_json
+    selected = next((record for record in records if record["id"] == tag_record_id), None)
+    if selected is None:
+        raise HTTPException(404, "返工记录不存在。")
+    latest = next(record for record in reversed(records) if record["tag"] == selected["tag"])
+    if latest["id"] != tag_record_id:
+        raise HTTPException(409, "只能撤销该类最新一次返工。")
+    return _save_rework_tags(
+        db, req, [record for record in records if record["id"] != tag_record_id], utcnow(),
+    )
 
 
 @router.get("/{requirement_id}/timeline", response_model=RequirementTimelineResponse)
 def get_requirement_timeline(
     requirement_id: int,
     db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
 ) -> RequirementTimelineResponse:
     req = _load_requirement_or_404(db, requirement_id)
     durations = compute_stage_durations_hours(req, req.stage_events)
@@ -552,7 +559,7 @@ def get_requirement_timeline(
     defects = [_to_defect_response(d) for d in req.defects]
     uat_items = [to_uat_support_response(u) for u in req.uat_support_items]
     return RequirementTimelineResponse(
-        requirement=_to_requirement_detail(req, db),
+        requirement=_to_requirement_detail(req, db, manager=account.role == "manager"),
         stage_durations_hours=durations,
         events=events,
         defects=defects,
@@ -568,7 +575,7 @@ def get_requirement_timeline(
 def post_requirement_defect(
     requirement_id: int,
     payload: DefectCreateRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_manager_write_db),
 ) -> DefectResponse:
     req = _load_requirement_or_404(db, requirement_id)
     try:

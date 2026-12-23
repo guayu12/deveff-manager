@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import get_manager_write_db
 from app.core.time_utils import utcnow
 from app.models import Deployment, Version
 from app.schemas.insights import DeploymentCreate, DeploymentEnvironment, DeploymentResponse
@@ -45,7 +46,7 @@ def list_deployments(
 
 @router.post("", response_model=DeploymentResponse, status_code=201)
 def create_deployment(
-    payload: DeploymentCreate, db: Session = Depends(get_db)
+    payload: DeploymentCreate, db: Session = Depends(get_manager_write_db)
 ) -> DeploymentResponse:
     version = db.get(Version, payload.version_id)
     if version is None:
@@ -67,7 +68,7 @@ def create_deployment(
 
 
 @router.delete("/{deployment_id}", status_code=204)
-def delete_deployment(deployment_id: int, db: Session = Depends(get_db)) -> Response:
+def delete_deployment(deployment_id: int, db: Session = Depends(get_manager_write_db)) -> Response:
     deployment = db.get(Deployment, deployment_id)
     if deployment is None:
         raise HTTPException(404, "部署记录不存在。")

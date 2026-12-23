@@ -1,0 +1,50 @@
+# Fictional selector input for RDMC-008 local regression.
+scope_id: sample-whole-project
+extraction:
+  strategy_order: [api_fetch]
+  api_fetch:
+    endpoint: /fictional/requirements
+    project_id: '9901'
+    full_project_scope: true
+    include_completed: true
+    page_size: 2
+    params:
+      filters: '{"rules":[],"with_closed":false,"published":true}'
+    completed_extra_params:
+      filters: {with_closed: true}
+    field_mapping:
+      external_id: number
+      source_internal_id: key
+      project_id: scope.key
+      title: caption
+      summary: body_text
+      stage_raw: phase.label
+      stage_id: phase.key
+      version_code: edition.label
+      owner_account: [custom_value:engineers.login, handler.login]
+      owner_name: [custom_value:engineers.display, handler.display]
+      estimation: custom_value:estimate
+      planned_start_date: begins
+      planned_test_date: custom_value:test_date
+      source_done_at: finished
+      source_updated_at: touched
+    custom_fields: {collection: customValues, label: label, value: value}
+    owner_primary_path: custom_value:engineers
+    stage_id_mapping: {700: completed, 400: development}
+  activity_fetch:
+    endpoint: /fictional/activity
+    page_size: 2
+    activity_max_pages: 2
+    max_items: 2
+    time_path: logged_at
+    changes_path: message
+    status_change_regex: 'route\[(?P<old>[^\]]+)\]=>\[(?P<new>[^\]]+)\]'
+    status_change_hint: 'route\['
+    entity_id_field: object_key
+    log_type_field: category
+    trusted_log_types: [transition]
+stage_mapping:
+  新建: new
+  研发中: development
+  UAT测试中: uat_test
+  完成: completed

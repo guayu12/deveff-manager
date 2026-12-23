@@ -14,10 +14,15 @@ const planDates = [
   ['planned_test_date', '计划提测'],
 ] as const;
 
-function displayValue(value: MergeValue, field: MirrorField | 'needs_manual_stage') {
+function displayValue(value: MergeValue, field: MirrorField) {
   if (value === null) return field === 'difficulty' ? '未评估' : '—';
   if (typeof value === 'object') return [value.name, value.account].filter(Boolean).join(' · ') || '—';
   return field === 'current_stage' ? STAGE_LABELS[value as StageName] ?? value : value;
+}
+
+function sourceStage(mapped: StageName | null, raw: string | null) {
+  const label = mapped ? STAGE_LABELS[mapped] : '阶段未映射';
+  return raw && raw !== label && raw !== mapped ? `${label}（原始：${raw}）` : label;
 }
 
 function MergeCard({ item, locals, onResolve, disabled }: {
@@ -32,9 +37,13 @@ function MergeCard({ item, locals, onResolve, disabled }: {
   const [keepChildren, setKeepChildren] = useState(false);
   const [correction, setCorrection] = useState(false);
   const [target, setTarget] = useState<LocalRequirementChoice>();
-  const selected = item.diff_json.map((row) => row.field).filter(
-    (field): field is MirrorField => field !== 'needs_manual_stage' && !unchecked.includes(field),
-  );
+  const fields = item.diff_json.flatMap((row) => row.field === 'needs_manual_stage'
+    ? [] : [{ ...row, field: row.field }]);
+  const mapped = Boolean(item.mirror.mapped_stage);
+  const selected = mapped
+    ? fields.filter((row) => !unchecked.includes(row.field)).map((row) => row.field) : [];
+  const applyVersion = selected.includes('version_code');
+  const applyStage = selected.includes('current_stage');
   const resolve = (action: MergeAction, extra?: Partial<MergeResolve>) =>
     onResolve(item.id, {
       action,
@@ -52,7 +61,7 @@ function MergeCard({ item, locals, onResolve, disabled }: {
       )}
       <div>
         <h4 className="font-medium">{item.mirror.external_id} · {item.mirror.title}</h4>
-        <p className="text-xs text-slate-600">{item.mirror.raw_stage || '阶段未标注'} · {item.mirror.version_code ?? '版本未标注'}</p>
+        <p className="text-xs text-slate-600">{sourceStage(item.mirror.mapped_stage, item.mirror.raw_stage)} · {item.mirror.version_code ?? '版本未标注'}</p>
         {(item.mirror.owner_name || item.mirror.owner_account) && (
           <p className="text-xs text-slate-600">
             主开发 {[item.mirror.owner_name, item.mirror.owner_account].filter(Boolean).join(' · ')}
@@ -64,7 +73,9 @@ function MergeCard({ item, locals, onResolve, disabled }: {
         {(item.mirror.developer_count ?? 0) > 1 && (
           <p className="text-xs text-slate-600">来源有 {item.mirror.developer_count} 位开发人员，镜像记录首位。</p>
         )}
-        {item.needs_manual_stage && <p className="text-xs text-amber-800">来源阶段待人工核对。</p>}
+        {item.needs_manual_stage && (
+          <p className="text-xs text-amber-800">{item.stage_review_reason ?? '来源阶段待人工核对。'}</p>
+        )}
         {item.mirror.activity_sync_error && <p className="text-xs text-amber-800">动态待补采或核对。</p>}
       </div>
       {item.candidate_type === 'new_item' && (
@@ -80,18 +91,18 @@ function MergeCard({ item, locals, onResolve, disabled }: {
       )}
       {item.candidate_type === 'field_conflict' && (
         <>
-          <div className="overflow-x-auto">
+          {!!fields.length && <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="text-slate-600"><tr><th>合入字段</th><th>本地实际</th><th>神兵镜像</th></tr></thead>
               <tbody>
-                {item.diff_json.map((row) => (
+                {fields.map((row) => (
                   <tr key={row.field} className="border-t border-slate-100">
                     <td className="py-2 pr-3">
                       <label className="flex items-center gap-2">
                         <input
                           type="checkbox"
-                          disabled={row.field === 'needs_manual_stage'}
-                          checked={row.field !== 'needs_manual_stage' && !unchecked.includes(row.field)}
+                          disabled={disabled || !mapped}
+                          checked={selected.includes(row.field)}
                           onChange={() => setUnchecked((old) => old.includes(row.field)
                             ? old.filter((value) => value !== row.field) : [...old, row.field])}
                         />
@@ -100,7 +111,9 @@ function MergeCard({ item, locals, onResolve, disabled }: {
                       {row.local_schedule_override && <span className="text-xs text-amber-800">本地排期已手动调整</span>}
                     </td>
                     <td className="pr-3">{displayValue(row.local_value, row.field)}</td>
-                    <td>{row.raw_mirror_value || displayValue(row.mirror_value, row.field)}
+                    <td>{row.field === 'current_stage'
+                      ? sourceStage(item.mirror.mapped_stage, row.raw_mirror_value)
+                      : row.raw_mirror_value || displayValue(row.mirror_value, row.field)}
                       {row.activity_occurred_at && (
                         <time dateTime={row.activity_occurred_at} className="block text-xs text-slate-600">
                           {new Date(row.activity_occurred_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
@@ -112,14 +125,14 @@ function MergeCard({ item, locals, onResolve, disabled }: {
                 ))}
               </tbody>
             </table>
-          </div>
-          {selected.includes('version_code') && (
+          </div>}
+          {applyVersion && (
             <label className="block text-xs">
               <input type="checkbox" checked={keepChildren}
                 onChange={(event) => setKeepChildren(event.target.checked)} /> 保留未闭环缺陷和待办支持的原版本（仅单条采用生效）
             </label>
           )}
-          {selected.includes('current_stage') && (
+          {applyStage && (
             <label className="block text-xs">
               <input type="checkbox" checked={correction}
                 onChange={(event) => setCorrection(event.target.checked)} /> 作为阶段纠偏处理（仅单条采用生效）
@@ -129,13 +142,13 @@ function MergeCard({ item, locals, onResolve, disabled }: {
             <button type="button" className={button} disabled={disabled || !selected.length}
               onClick={() => resolve('apply_mirror', {
                 selected_fields: selected,
-                ...(keepChildren ? { migrate_open_children: false } : {}),
-                ...(correction ? { treat_as_correction: true } : {}),
+                ...(applyVersion && keepChildren ? { migrate_open_children: false } : {}),
+                ...(applyStage && correction ? { treat_as_correction: true } : {}),
               })}>采用神兵</button>
             <button type="button" className={button} disabled={disabled}
               onClick={() => resolve('keep_local')}>维持本地</button>
           </div>
-          <p className="text-xs text-slate-600">维持本地后，神兵数据再次变更时才会重新提示。</p>
+          <p className="text-xs text-slate-600">维持本地后，神兵业务字段再次变更时才会重新提示。</p>
         </>
       )}
       {item.candidate_type === 'new_item' && (
@@ -151,7 +164,7 @@ function MergeCard({ item, locals, onResolve, disabled }: {
           </label>
           <button type="button" className={button} disabled={disabled || !target}
             onClick={() => target && resolve('link_existing', {
-              target_requirement_id: target.id, expected_target_row_version: target.row_version,
+              target_requirement_id: target.id, expected_target_row_version: target.row_version ?? undefined,
             })}>确认关联</button>
           <button type="button" className={button} disabled={disabled} onClick={() => resolve('ignore')}>忽略</button>
         </div>

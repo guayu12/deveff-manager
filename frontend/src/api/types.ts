@@ -40,27 +40,10 @@ export interface ReworkTagCreate {
 }
 export type DefectSeverity = 'P0' | 'P1' | 'P2' | 'P3';
 export type DefectStatus = 'open' | 'in_progress' | 'resolved' | 'closed';
-export type SyncMode = string;
-export type TriggerableSyncMode = 'playwright_mcp' | 'mock';
-export type SyncStatus =
-  | 'running'
-  | 'success'
-  | 'partial'
-  | 'empty'
-  | 'auth_required'
-  | 'failed';
+export type SyncStatus = 'success' | 'partial' | 'empty' | 'failed';
 
 export type UatSupportCategory = 'env_setup' | 'qa_consult' | 'issue_triage' | 'release_prep';
 export type UatSupportStatus = 'open' | 'in_progress' | 'resolved';
-export type AiReportType = 'daily' | 'weekly' | 'monthly';
-export type ReportStatus =
-  | 'completed'
-  | 'template_only'
-  | 'rejected_ethics'
-  | 'cancelled'
-  | 'failed';
-export type AcpMode = 'mock_acp' | 'opencode_acp';
-
 export const STAGE_ORDER: StageName[] = [
   'new', 'tech_review', 'development', 'uat_test', 'uat_acceptance', 'completed',
 ];
@@ -403,7 +386,7 @@ export interface RequirementDetailResponse extends ReworkTags {
   initial_planned_start_date?: string | null;
   initial_planned_test_date?: string | null;
   actual_release_date: string | null;
-  local_schedule_override: boolean;
+  local_schedule_override: boolean | null;
   difficulty: DifficultyTier | null;
   difficulty_weight: number | null;
   xl_split_warning: boolean;
@@ -414,7 +397,7 @@ export interface RequirementDetailResponse extends ReworkTags {
   blocker_next_check_date: string | null;
   reopen_count: number;
   repeat_reopen_review: boolean;
-  row_version: number;
+  row_version: number | null;
   source_url: string | null;
   last_synced_at: string | null;
   open_defect_count: number;
@@ -459,92 +442,33 @@ export interface DefectCreateRequest {
 }
 
 export interface SyncRunResponse {
-  selector?: SelectorInfo | null;
-  id: number;
-  mode: SyncMode;
   status: SyncStatus;
   started_at: string;
   finished_at: string | null;
   total_fetched: number;
-  created_count: number;
-  updated_count: number;
-  reopen_detected_count: number;
   unmapped_count: number;
+  activity_failed_count: number;
   error_code: string | null;
-  error_message: string | null;
-}
-
-export interface SelectorInfo {
-  file: string | null;
-  strategy: string | null;
-  project_id: string | null;
-  include_completed?: boolean | null;
 }
 
 export interface SyncStatusResponse {
-  selector?: SelectorInfo | null;
   latest_run: SyncRunResponse | null;
-  recent_runs: SyncRunResponse[];
-  auth_required: boolean;
-  auth_message: string | null;
-  mcp_mode: string;
-  mcp_browser_provider?: string;
-  mcp_launch_strategy?: string;
-  shenbing_list_url: string;
-  allow_mock_write: boolean;
+  last_success: SyncRunResponse | null;
+  due_at: string | null;
+  due_received: boolean;
+  next_due_at: string | null;
 }
 
-// --- OpenCode ACP AI Types ---
-export interface AcpStatusResponse {
-  mode: AcpMode;
-  reachable: boolean;
-  protocol_version: number | null;
-  agent_name: string;
-  agent_version: string;
-  command_resolved: string;
-  message: string;
-  direct_llm_enabled: boolean;
-  platform: {
-    os?: string;
-    is_windows?: boolean;
-    recommended_shells?: string[];
-    powershell_allowed?: boolean;
-    admin_required?: boolean;
-    node_found?: boolean;
-    offline_mcp_js_ready?: boolean;
-    selectors_file_exists?: boolean;
-    acp_sandbox_ready?: boolean;
-    event_loop?: string | null;
-    acp_subprocess_supported?: boolean;
-    npx_found?: boolean;
-    opencode_found?: boolean;
-  };
-}
+export type AccountRole = 'member' | 'manager';
 
-export interface AiReportGenerateRequest {
-  report_type: AiReportType;
-  version_id?: number | null;
-  date_from?: string | null;
-  date_to?: string | null;
-  include_uat_support?: boolean;
-  use_ai_polish?: boolean;
-  focus_notes?: string;
-  mode_override?: AcpMode | null;
-}
-
-export interface AiReportResponse {
+export interface SessionAccount {
   id: number;
-  report_type: AiReportType;
-  title: string;
-  period_start: string;
-  period_end: string;
-  version_id: number | null;
-  provider: string;
-  acp_session_id: string | null;
-  status: ReportStatus;
-  content_markdown: string;
-  error_message: string | null;
-  created_at: string;
+  username: string;
+  role: AccountRole;
+}
+
+export interface Account extends SessionAccount {
+  is_active: boolean;
 }
 
 export type MirrorField =
@@ -632,6 +556,7 @@ export interface MergeLocalSummary {
 
 export interface MergeCandidate {
   needs_manual_stage?: boolean;
+  stage_review_reason?: string | null;
   is_historical?: boolean;
   id: number;
   candidate_type: 'new_item' | 'field_conflict' | 'missing_from_source';
@@ -664,7 +589,7 @@ export interface LocalRequirementChoice {
   external_id: string;
   local_code: string | null;
   title: string;
-  row_version: number;
+  row_version: number | null;
 }
 
 export interface MergeQueueSummary {

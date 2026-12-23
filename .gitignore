@@ -1,4 +1,4 @@
-# Local runtime data (SQLite DB, browser SSO profile, raw snapshots, backups, ACP sandbox) — NEVER commit!
+# Local application data and process state
 data/*
 !data/.gitkeep
 *.db*
@@ -7,7 +7,7 @@ data/*
 # Local Windows offline browser automation distribution kit — NEVER commit!
 agent-browser-offline-kit/
 
-# Generated Windows deployment archives, manifests and checksums
+# Generated deployment archives, manifests and checksums
 /release/
 
 # Multi-agent task orchestration specs, results and probe evidence
@@ -16,6 +16,8 @@ agent-browser-offline-kit/
 # Secrets & local environment overrides
 .env*
 !backend/.env.example
+/config/deveff.env
+/run/
 /backend/config/shenbing_selectors*.yaml
 /backend/config/shenbing_selectors*.yml
 !/backend/config/shenbing_selectors.example.yaml

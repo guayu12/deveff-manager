@@ -35,7 +35,8 @@ def test_initial_schema_roundtrip(tmp_path: Path) -> None:
     assert revision.down_revision is None
 
     expected = {
-        "ai_reports",
+        "accounts",
+        "sessions",
         "collaboration_credits",
         "defects",
         "deployments",
@@ -43,7 +44,6 @@ def test_initial_schema_roundtrip(tmp_path: Path) -> None:
         "requirement_stage_events",
         "requirements",
         "shenbing_mirror_items",
-        "shenbing_raw_snapshots",
         "sync_merge_candidates",
         "sync_runs",
         "uat_support_items",

@@ -1,21 +1,22 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
-import { api, ApiError } from './api/client';
-import type { RequirementDetailResponse, ReworkTagRecord } from './api/types';
+import { WorkbenchPage } from './pages/WorkbenchPage';
+import { api } from './api/client';
+import type { Account, RequirementDetailResponse, ReworkTagRecord, SessionAccount } from './api/types';
 
-function renderWithQueryClient() {
-  const qc = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  const view = render(
-    <QueryClientProvider client={qc}>
-      <App />
-    </QueryClientProvider>,
-  );
-  return { ...view, qc };
+function renderWorkspace() {
+  return render(<App />);
 }
+
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const response = new Promise<Response>(settle => { resolve = settle; });
+  return { response, resolve };
+}
+
+const managerAccount: SessionAccount = { id: 1, username: 'fixture', role: 'manager' };
 
 function buildMockFetch(overrides?: {
   onPatchReq?: (url: string, body: Record<string, unknown>) => void;
@@ -28,6 +29,12 @@ function buildMockFetch(overrides?: {
     const url = typeof input === 'string' ? input : input.toString();
     const method = (init?.method ?? 'GET').toUpperCase();
 
+    if (url.endsWith('/api/v1/auth/me')) {
+      return Response.json(managerAccount);
+    }
+    if (url.endsWith('/api/v1/merge-queue/summary')) {
+      return Response.json({ pending_total: 0, pending_new: 0, pending_conflict: 0, pending_missing: 0 });
+    }
     if (url.endsWith('/api/v1/merge-queue')) {
       return Response.json({
         pending_total: 0, pending_new: 0, pending_conflict: 0, pending_missing: 0,
@@ -52,33 +59,11 @@ function buildMockFetch(overrides?: {
     }
 
     if (url.includes('/api/v1/sync/status')) {
-      return new Response(
-        JSON.stringify({
-          latest_run: {
-            id: 1,
-            mode: 'playwright_mcp',
-            status: 'auth_required',
-            started_at: '2026-12-16T08:00:00Z',
-            finished_at: '2026-12-16T08:00:05Z',
-            total_fetched: 0,
-            created_count: 0,
-            updated_count: 0,
-            reopen_detected_count: 0,
-            unmapped_count: 0,
-            error_code: 'AUTH_REQUIRED',
-            error_message: '检测到跳转至企业 SSO 登录页',
-          },
-          recent_runs: [],
-          auth_required: true,
-          auth_message: '检测到跳转至企业 SSO 登录页，请运行 deveff.bat browser-login / make browser-login',
-          mcp_mode: 'extension',
-          mcp_browser_provider: 'playwright',
-          mcp_launch_strategy: 'offline_kit',
-          shenbing_list_url: 'https://tracker.example.test/requirements',
-          allow_mock_write: false,
-        }),
-        { status: 200 },
-      );
+      return Response.json({ latest_run: {
+        status: 'failed', started_at: '2026-12-16T08:00:00Z',
+        finished_at: '2026-12-16T08:00:05Z', total_fetched: 0,
+        unmapped_count: 0, activity_failed_count: 0, error_code: 'SHENBING_AUTH_REQUIRED',
+      }, last_success: null, due_at: null, due_received: false });
     }
 
     if (url.includes('/api/v1/workbench/summary')) {
@@ -430,7 +415,7 @@ function buildMockFetch(overrides?: {
               to_stage: 'development',
               raw_stage: '开发中',
               event_type: 'reopen',
-              source: 'mcp_diff',
+              source: 'shenbing_diff',
               data_confidence: 'observed_diff',
               actor_id: 5,
               actor_name: '示例开发05',
@@ -591,27 +576,6 @@ function buildMockFetch(overrides?: {
       );
     }
 
-    if (url.includes('/api/v1/ai/acp/status')) {
-      return new Response(
-        JSON.stringify({
-          mode: 'mock_acp',
-          reachable: true,
-          protocol_version: 1,
-          agent_name: 'opencode-acp-mock',
-          agent_version: 'mock-1.0',
-          command_resolved: 'opencode acp',
-          message: 'ACP 就绪',
-          direct_llm_enabled: false,
-          platform: { powershell_allowed: false, admin_required: false },
-        }),
-        { status: 200 },
-      );
-    }
-
-    if (url.includes('/api/v1/ai/reports')) {
-      return new Response(JSON.stringify([]), { status: 200 });
-    }
-
     return new Response(JSON.stringify({}), { status: 200 });
   });
 }
@@ -621,9 +585,152 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([401, 403])('discards old accounts and an in-flight identity after a business %i', async status => {
+    const oldList = deferredResponse();
+    const oldIdentity = deferredResponse();
+    const newestIdentity = deferredResponse();
+    const request = buildMockFetch();
+    const base = request.getMockImplementation()!;
+    const verificationSignals: (AbortSignal | null | undefined)[] = [];
+    let oldListSignal: AbortSignal | null | undefined;
+    request.mockImplementation((input, init) => {
+      if (input === '/api/v1/auth/me') {
+        verificationSignals.push(init?.signal);
+        if (verificationSignals.length === 2) return oldIdentity.response;
+        if (verificationSignals.length === 3) return newestIdentity.response;
+      }
+      if (input === '/api/v1/accounts') {
+        if (init?.method === 'POST') return Promise.resolve(new Response(null, { status }));
+        oldListSignal = init?.signal;
+        return oldList.response;
+      }
+      return base(input, init);
+    });
+
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: '账号管理' }));
+    await screen.findByText('正在加载账号…');
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(verificationSignals).toHaveLength(2));
+
+    fireEvent.click(screen.getByRole('button', { name: '新建账号' }));
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: '合成账号' } });
+    fireEvent.change(screen.getByLabelText('初始密码'), { target: { value: 'fictional-password' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存账号' }));
+    await screen.findByText('正在核对工作台会话…');
+    expect(verificationSignals).toHaveLength(3);
+    expect(verificationSignals[1]?.aborted).toBe(true);
+    expect(oldListSignal?.aborted).toBe(true);
+    expect(screen.queryByRole('button', { name: '账号管理' })).not.toBeInTheDocument();
+
+    const retiredList = [{ id: 8, username: '迟到的合成账号', role: 'member', is_active: true }];
+    await act(async () => {
+      oldList.resolve(Response.json(retiredList));
+      if (status === 401) oldIdentity.resolve(Response.json(managerAccount));
+    });
+    expect(screen.queryByText('迟到的合成账号')).not.toBeInTheDocument();
+    expect(screen.getByText('正在核对工作台会话…')).toBeVisible();
+
+    await act(async () => {
+      newestIdentity.resolve(status === 401
+        ? new Response(null, { status: 401 })
+        : Response.json({ id: 2, username: '新成员', role: 'member' }));
+    });
+    if (status === 401) {
+      expect(await screen.findByRole('button', { name: '登录' })).toBeVisible();
+    } else {
+      expect(await screen.findByText('新成员 · 成员')).toBeVisible();
+      await act(async () => oldIdentity.resolve(Response.json(managerAccount)));
+      expect(screen.getByText('新成员 · 成员')).toBeVisible();
+    }
+    expect(screen.queryByRole('button', { name: '账号管理' })).not.toBeInTheDocument();
+    expect(screen.queryByText('迟到的合成账号')).not.toBeInTheDocument();
+    expect(verificationSignals).toHaveLength(3);
+  });
+
+  it('uses the latest focus check when the account changes in another tab', async () => {
+    const oldIdentity = deferredResponse();
+    const me = vi.spyOn(api, 'me')
+      .mockResolvedValueOnce(managerAccount)
+      .mockImplementationOnce(signal => {
+        // The mocked transport still delivers a response after cancellation.
+        expect(signal?.aborted).toBe(false);
+        return oldIdentity.response.then(response => response.json());
+      })
+      .mockResolvedValue({ id: 2, username: '另一位成员', role: 'member' });
+    buildMockFetch();
+    renderWorkspace();
+    await screen.findByRole('button', { name: '账号管理' });
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(me).toHaveBeenCalledTimes(2));
+    fireEvent(window, new Event('focus'));
+    expect(await screen.findByText('另一位成员 · 成员')).toBeVisible();
+    expect(me.mock.calls[1][0]?.aborted).toBe(true);
+    await act(async () => oldIdentity.resolve(Response.json(managerAccount)));
+    expect(screen.getByText('另一位成员 · 成员')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '账号管理' })).not.toBeInTheDocument();
+  });
+
+  it('sends only edited account fields when another manager has changed the account', async () => {
+    const request = buildMockFetch();
+    const base = request.getMockImplementation()!;
+    let target: Account = { id: 4, username: '合成目标', role: 'manager', is_active: true };
+    const patches: Record<string, unknown>[] = [];
+    request.mockImplementation((input, init) => {
+      if (input === '/api/v1/accounts') return Promise.resolve(Response.json([target]));
+      if (input === '/api/v1/accounts/4' && init?.method === 'PATCH') {
+        const changes = JSON.parse(String(init.body));
+        patches.push(changes);
+        target = {
+          ...target,
+          role: changes.role ?? target.role,
+          is_active: changes.is_active ?? target.is_active,
+        };
+        return Promise.resolve(Response.json(target));
+      }
+      return base(input, init);
+    });
+
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: '账号管理' }));
+    fireEvent.click(await screen.findByRole('button', { name: '编辑账号 合成目标' }));
+    target = { ...target, role: 'member', is_active: false };
+    fireEvent.change(screen.getByLabelText('重设密码（选填）'), { target: { value: 'fictional-new-password' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存账号' }));
+    const updatedRow = await screen.findByRole('row', { name: /合成目标 成员 停用/ });
+    expect(patches).toEqual([{ password: 'fictional-new-password' }]);
+
+    fireEvent.click(within(updatedRow).getByRole('button', { name: '编辑账号 合成目标' }));
+    fireEvent.change(screen.getByLabelText('角色'), { target: { value: 'manager' } });
+    fireEvent.click(screen.getByLabelText('启用账号'));
+    fireEvent.click(screen.getByRole('button', { name: '保存账号' }));
+    await screen.findByRole('row', { name: /合成目标 管理员 启用/ });
+    expect(patches[1]).toEqual({ role: 'manager', is_active: true });
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑账号 合成目标' }));
+    fireEvent.click(screen.getByLabelText('启用账号'));
+    fireEvent.click(screen.getByRole('button', { name: '保存账号' }));
+    await screen.findByRole('row', { name: /合成目标 管理员 停用/ });
+    expect(patches[2]).toEqual({ is_active: false });
+  });
+
+  it('gives both roles a usable empty-workbench hint', async () => {
+    buildMockFetch();
+    vi.spyOn(api, 'getWorkbenchWorkload').mockResolvedValue({
+      developers: [], total_developers: 0, overloaded_developer_count: 0,
+      stalled_requirement_count: 0, blocked_requirement_count: 0,
+    });
+    const client = new QueryClient();
+    const view = render(<QueryClientProvider client={client}><WorkbenchPage manager={false} /></QueryClientProvider>);
+    expect(await screen.findByText('当前范围暂无人员负荷数据。可调整版本或阶段筛选。')).toBeVisible();
+    view.rerender(<QueryClientProvider client={client}><WorkbenchPage manager /></QueryClientProvider>);
+    expect(screen.getByText('当前范围暂无人员负荷数据。可调整版本或阶段筛选。')).toBeVisible();
+    expect(screen.queryByText(/点击顶部「同步神兵」|「AI 协同」/)).not.toBeInTheDocument();
+  });
+
   it('keeps a collaboration-only workload card after selecting a stage', async () => {
     buildMockFetch({ collaborationOnlyOnStage: true });
-    renderWithQueryClient();
+    renderWorkspace();
     expect(await screen.findByRole('heading', { name: '示例开发04' })).toBeVisible();
     fireEvent.change(screen.getByLabelText('按阶段筛选'), { target: { value: 'development' } });
     expect(await screen.findByRole('heading', { name: '纯协同评审人' })).toBeVisible();
@@ -632,15 +739,14 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     expect(screen.getByText('当前筛选条件下无在途主责需求')).toBeVisible();
   });
 
-  it('renders View A calibrated workload, neutral repeat-reopen, unscheduled Gantt, AI reports, and View B guardrail', async () => {
+  it('renders View A calibrated workload, neutral repeat-reopen, unscheduled Gantt, and role-based View B', async () => {
     buildMockFetch();
 
-    renderWithQueryClient();
+    renderWorkspace();
 
     // Verify AUTH_REQUIRED banner, version redline, hands-on WIP, neutral repeat-reopen label, and NO "自测失效"
     await waitFor(() => {
-      expect(screen.getByText(/AUTH_REQUIRED/)).toBeInTheDocument();
-      expect(screen.getAllByText(/browser-login/).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText(/同步需要重新登录神兵/)).toBeInTheDocument();
       expect(screen.getByText(/缺陷风险红灯/)).toBeInTheDocument();
       expect(screen.getByText(/动手 WIP 3/)).toBeInTheDocument();
       expect(screen.getByText(/重复打回待复盘/)).toBeInTheDocument();
@@ -665,25 +771,20 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
       expect(screen.getAllByText(/银联 UAT 联调造数与环境支持/).length).toBeGreaterThanOrEqual(1);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /AI 报告中心/ }));
-    expect(await screen.findByRole('button', { name: /站会日报/ })).toBeInTheDocument();
-    expect(screen.queryByText(/结构化回传/)).not.toBeInTheDocument();
-
-    // A member sees the privacy notice and unlock prompt, never the personal dossier.
     vi.spyOn(api, 'getInsightsOverview').mockRejectedValue(new Error('offline'));
-    vi.spyOn(api, 'getCalibration').mockRejectedValue(new ApiError('仅管理者', 403));
+    const calibration = vi.spyOn(api, 'getCalibration').mockRejectedValue(new Error('offline'));
     vi.spyOn(api, 'getDevExSummary').mockResolvedValue({
       quarter: '2026-Q4', available_quarters: ['2026-Q4'], min_anonymous_responses: 5, dimensions: [],
     });
     fireEvent.click(screen.getByRole('button', { name: /视图 B/ }));
-    expect(screen.getByText(/严禁公开比较个人表现或用于末位淘汰/)).toBeVisible();
-    expect(await screen.findByLabelText(/DEVEFF_MANAGER_TOKEN/)).toHaveAttribute('type', 'password');
-    expect(screen.queryByText('复杂度加权交付')).toBeNull();
+    expect(screen.getByText(/仅供管理者开展/)).toBeVisible();
+    await waitFor(() => expect(calibration).toHaveBeenCalled());
+
   });
 
   it('finds unassigned tasks by local code after loading the workbench', async () => {
     buildMockFetch();
-    renderWithQueryClient();
+    renderWorkspace();
     fireEvent.click(await screen.findByRole('button', { name: '待分配 / 全部需求检索' }));
     fireEvent.change(screen.getByLabelText('需求搜索'), { target: { value: 'LOC-0001' } });
     fireEvent.click(await screen.findByRole('button', { name: /LOC-0001 · 待分配任务/ }));
@@ -699,7 +800,8 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
       concurrentEdit: () => concurrent,
       onPatchReq: (_url, body) => patches.push(body),
     });
-    const { qc } = renderWithQueryClient();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={qc}><WorkbenchPage manager /></QueryClientProvider>);
     fireEvent.click(await screen.findByRole('button', { name: /SB-1001/ }));
     const difficulty = await screen.findByRole('button', { name: /M\s*×1\.8/ });
     fireEvent.click(difficulty);
@@ -730,7 +832,7 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
       records.pop();
       return { id: 101, row_version: ++rowVersion } as RequirementDetailResponse;
     });
-    renderWithQueryClient();
+    renderWorkspace();
     fireEvent.click(await screen.findByRole('button', { name: /SB-1001/ }));
     const panel = within(await screen.findByRole('region', { name: '返工标签（快捷记录）' }));
     fireEvent.click(panel.getByRole('button', { name: '代码评审 ×0' }));
@@ -747,7 +849,7 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     const patchCalls: Record<string, unknown>[] = [];
     buildMockFetch({ onPatchReq: (_url, body) => patchCalls.push(body) });
 
-    renderWithQueryClient();
+    renderWorkspace();
 
     // 1. Open Req 101 drawer
     await waitFor(() => {
@@ -796,7 +898,7 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
 
   it('surfaces backend 500 query errors cleanly and parses 422 Pydantic validation arrays without [object Object]', async () => {
     buildMockFetch({ workload500: true });
-    renderWithQueryClient();
+    renderWorkspace();
 
     await waitFor(() => {
       expect(screen.getByText(/SQLite 临时锁定，请稍后重试/)).toBeInTheDocument();

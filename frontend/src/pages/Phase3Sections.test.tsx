@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ApiError, api } from '../api/client';
+import { api } from '../api/client';
 import type {
   CalibrationOverviewResponse, DeveloperCalibrationProfile, DevExSummaryResponse, PredictabilityStat,
 } from '../api/types';
@@ -53,26 +53,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('unlocks, exports one member, then clears private data and retries without credentials', async () => {
-  const writeStorage = vi.spyOn(Storage.prototype, 'setItem');
-  const get = vi.spyOn(api, 'getCalibration').mockImplementation(async (_, token) => {
-    if (token === 'test-only') return overview;
-    throw new ApiError('仅管理者', 403);
-  });
+it('renders calibration dimensions for a manager and exports the selected dossier', async () => {
+  vi.spyOn(api, 'getCalibration').mockResolvedValue(overview);
   const markdown = vi.spyOn(api, 'getCalibrationMarkdown').mockResolvedValue({
     filename: 'one.md', markdown: '# 1-on-1',
   });
   Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:one'), revokeObjectURL: vi.fn() });
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  const client = renderSection(<CalibrationSection filters={{ ...DEFAULT_FILTERS, versionId: '3' }} />);
-  const password = await screen.findByLabelText(/DEVEFF_MANAGER_TOKEN/);
-  expect(password).toHaveAttribute('type', 'password');
-  expect(get).toHaveBeenCalledTimes(1);
-  for (const token of ['incorrect', 'test-only']) {
-    fireEvent.change(screen.getByLabelText(/DEVEFF_MANAGER_TOKEN/), { target: { value: token } });
-    fireEvent.click(screen.getByRole('button', { name: '解锁' }));
-    if (token === 'incorrect') expect(await screen.findByRole('alert')).toHaveTextContent('令牌无效');
-  }
+  renderSection(<CalibrationSection filters={{ ...DEFAULT_FILTERS, versionId: '3' }} />);
   const select = await screen.findByLabelText('成员（按工号）');
   expect(within(select).getAllByRole('option').map(o => o.textContent)).toEqual(['A · 同事甲', 'Z · 同事乙']);
   for (const name of ['复杂度加权交付', '工程质量与返工控制', '交付节奏与可预测性', '非编码团队协同贡献']) {
@@ -80,20 +68,12 @@ it('unlocks, exports one member, then clears private data and retries without cr
   }
   expect(document.body.textContent).toContain('样本不足 / 暂无数据');
   expect(document.body.textContent).not.toMatch(/排名|总分|排行榜|0%/);
-  expect(JSON.stringify(client.getQueryCache().getAll().map(q => q.queryKey))).not.toContain('test-only');
-  expect(writeStorage).not.toHaveBeenCalled();
-  expect(document.cookie).not.toContain('test-only');
   fireEvent.change(select, { target: { value: '1' } });
   fireEvent.click(screen.getByText('导出 1-on-1 底稿 Markdown'));
   await screen.findByText('已导出底稿');
-  expect(markdown).toHaveBeenCalledWith(1, { period: '30d', version_id: 3 }, 'test-only');
   expect(click).toHaveBeenCalledOnce();
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:one');
-  fireEvent.click(screen.getByText('重新锁定'));
-  expect(await screen.findByLabelText(/DEVEFF_MANAGER_TOKEN/)).toHaveValue('');
-  expect(get).toHaveBeenLastCalledWith({ period: '30d', version_id: 3 }, undefined);
-  expect(screen.queryByText('复杂度加权交付')).toBeNull();
-  expect(client.getQueryCache().getAll().some(q => q.state.data)).toBe(false);
+  expect(markdown).toHaveBeenCalledWith(1, { period: '30d', version_id: 3 });
 });
 
 it('passes through a trusted manager and discards a late export after leaving', async () => {
@@ -112,18 +92,16 @@ it('passes through a trusted manager and discards a late export after leaving', 
   expect(click).not.toHaveBeenCalled();
 });
 
-it('sends manager credentials only in the two private request headers', async () => {
+it('requests private calibration and anonymous summaries without browser caching', async () => {
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({}));
   vi.stubGlobal('fetch', fetchMock);
-  await api.getCalibration({ period: '7d' }, 'test-only');
-  await api.getCalibrationMarkdown(7, { period: '7d' }, 'test-only');
-  await api.getCalibration({ period: '7d' }, '  ');
+  await api.getCalibration({ period: '7d' });
+  await api.getCalibrationMarkdown(7, { period: '7d' });
   await api.getDevExSummary('2026-Q2');
-  await api.submitDevExPulse({ items: [{ dimension: 'review_wait', score: 4 }] });
-  fetchMock.mock.calls.forEach(([url, init], i) => {
-    expect(String(url)).not.toContain('test-only');
-    expect(new Headers(init?.headers).get('X-DevEff-Manager-Token')).toBe(i < 2 ? 'test-only' : null);
-  });
+  for (const [, init] of fetchMock.mock.calls) {
+    expect(init?.cache).toBe('no-store');
+    expect(init?.credentials).toBe('same-origin');
+  }
 });
 
 const dimensions = ['toolchain_friction', 'test_env_stability', 'review_wait', 'workload_sustainability'] as const;

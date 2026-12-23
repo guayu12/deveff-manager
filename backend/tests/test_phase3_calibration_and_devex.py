@@ -5,14 +5,14 @@ import re
 from datetime import date
 from typing import Any
 
-import pytest
+from conftest import seed_session
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 from test_insights_and_deployments import add_event, add_req, add_version, bj, walk_keys
 
-from app.core.config import get_settings
 from app.core.constants import NON_FLOW_EVENT_TYPES, REWORK_TAG_LABELS_ZH
+from app.core.security import SESSION_COOKIE
 from app.core.time_utils import business_today
 from app.models import CollaborationCredit, Defect, DevExPulseResponse, UatSupportItem, UserIdentity
 from app.services.phase3_service import build_calibration_overview
@@ -21,7 +21,7 @@ CAL = "/api/v1/insights/calibration"
 PULSE = "/api/v1/insights/devex"
 PERIOD = {"period": "custom", "start_date": "2026-03-10", "end_date": "2026-03-12"}
 DENIED = re.compile(r"rank|total_score|overall_score|percentile|leaderboard|grade", re.I)
-LOCAL = {"Origin": "http://127.0.0.1:5173"}
+LOCAL = {"Origin": "http://127.0.0.1:8000"}
 
 
 def member(db: Session, code: str, active: bool = True) -> UserIdentity:
@@ -33,21 +33,21 @@ def member(db: Session, code: str, active: bool = True) -> UserIdentity:
     return user
 
 
-def manager(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DEVEFF_DEFAULT_ROLE", "manager")
-    get_settings.cache_clear()
 
 
 def test_access_and_export(
-    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, db_session: Session, db_engine: Engine
 ) -> None:
     user = member(db_session, "A")
     member(db_session, "B")
     md = f"{CAL}/{user.id}/markdown"
+    manager_token = client.cookies.get(SESSION_COOKIE)
+    _, member_token = seed_session(db_engine, "member", username="fixture-member")
+    client.cookies.set(SESSION_COOKIE, member_token)
     for url in (CAL, md):
         assert client.get(url).status_code == 403
         assert client.get(url, headers={"X-DevEff-Role": "manager"}).status_code == 403
-    manager(monkeypatch)
+    client.cookies.set(SESSION_COOKIE, manager_token)
     for url in (CAL, md):
         assert client.get(url).status_code == 200
     for query, status in [
@@ -61,15 +61,10 @@ def test_access_and_export(
     assert client.get(CAL + "/999/markdown").status_code == 404
     assert client.get(md, params={"version_id": 999}).status_code == 404
     assert client.get(md, params={"period": "custom"}).status_code == 422
-    monkeypatch.setenv("DEVEFF_MANAGER_TOKEN", "test-value")
-    get_settings.cache_clear()
-    headers = {"X-DevEff-Manager-Token": "test-value"}
     for url in (CAL, md):
-        assert client.get(url, headers={"X-DevEff-Manager-Token": "wrong"}).status_code == 403
-        assert client.get(url).status_code == 403
-        response = client.get(url, headers=headers, params=PERIOD)
+        response = client.get(url, params=PERIOD)
         assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
-    body = client.get(md, headers=headers, params=PERIOD).json()
+    body = client.get(md, params=PERIOD).json()
     assert body["filename"] == "calibration-1on1-A-2026-03-10_2026-03-12.md"
     text = body["markdown"]
     for phrase in (
@@ -87,9 +82,8 @@ def test_access_and_export(
 
 
 def test_four_dimensions(
-    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, db_session: Session
 ) -> None:
-    manager(monkeypatch)
     db = db_session
     owner = member(db, "Z")
     partner = member(db, "B", False)

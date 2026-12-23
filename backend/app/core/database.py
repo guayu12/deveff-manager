@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import os
 import sqlite3
+import tempfile
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
+from fastapi import Request
 from sqlalchemy import Engine, create_engine, event, text
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 
@@ -48,6 +51,7 @@ def build_engine(database_url: str | None = None) -> Engine:
         connect_args=connect_args,
         pool_pre_ping=not is_sqlite,
         future=True,
+        hide_parameters=True,
     )
     if is_sqlite:
         event.listen(engine, "connect", apply_sqlite_pragmas)
@@ -59,20 +63,23 @@ def backup_sqlite_database(source_path: Path, dest_path: Path) -> Path:
     if not source_path.exists():
         raise FileNotFoundError(f"SQLite database not found at {source_path}")
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    if dest_path.exists():
-        dest_path.unlink()
+    if dest_path.resolve() == source_path.resolve() or dest_path.exists():
+        raise FileExistsError("Backup destination must be a new path")
 
-    src_conn = sqlite3.connect(str(source_path), timeout=10.0)
-    dst_conn = sqlite3.connect(str(dest_path), timeout=10.0)
-    try:
-        with dst_conn:
-            src_conn.backup(dst_conn)
-        check = dst_conn.execute("PRAGMA integrity_check;").fetchone()
-        if not check or str(check[0]).lower() != "ok":
-            raise RuntimeError(f"SQLite backup integrity check failed: {check}")
-    finally:
-        dst_conn.close()
-        src_conn.close()
+    # Publish a complete snapshot without overwriting another backup.
+    with tempfile.TemporaryDirectory(dir=dest_path.parent, prefix=".backup-") as staging:
+        temporary = Path(staging) / "snapshot.sqlite3"
+        source_uri = source_path.resolve().as_uri() + "?mode=ro"
+        with (
+            closing(sqlite3.connect(source_uri, uri=True, timeout=10.0)) as source,
+            closing(sqlite3.connect(temporary, timeout=10.0)) as target,
+        ):
+            source.backup(target)
+            if target.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+                raise RuntimeError("SQLite backup integrity check failed")
+            if target.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise RuntimeError("SQLite backup contains foreign key violations")
+        os.link(temporary, dest_path)
     return dest_path
 
 
@@ -80,18 +87,13 @@ def backup_sqlite_database(source_path: Path, dest_path: Path) -> Path:
 def begin_immediate_if_sqlite(db: Session) -> Generator[None, None, None]:
     """Acquire an upfront SQLite write lock to prevent read-then-write SQLITE_BUSY races."""
     bind = db.get_bind()
-    if bind is not None and bind.dialect.name == "sqlite" and not db.in_transaction():
+    if bind.dialect.name == "sqlite":
+        if db.in_transaction():
+            raise RuntimeError("SQLite write session already has an active transaction")
         db.execute(text("BEGIN IMMEDIATE"))
     yield
 
 
-engine = build_engine()
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
-
-
-def get_db() -> Generator[Session, None, None]:
-    db = SessionLocal()
-    try:
+def get_db(request: Request) -> Generator[Session, None, None]:
+    with request.app.state.session_factory() as db:
         yield db
-    finally:
-        db.close()

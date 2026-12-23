@@ -16,6 +16,7 @@ import {
 } from '../api/types';
 
 interface UatSupportPanelProps {
+  manager: boolean;
   versions: VersionHealthSummary[];
   developers: DeveloperBrief[];
   selectedVersionId: number | null;
@@ -26,6 +27,7 @@ const CATEGORIES: UatSupportCategory[] = ['env_setup', 'qa_consult', 'issue_tria
 const STATUSES: UatSupportStatus[] = ['open', 'in_progress', 'resolved'];
 
 export function UatSupportPanel({
+  manager,
   versions,
   developers,
   selectedVersionId,
@@ -113,7 +115,7 @@ export function UatSupportPanel({
       </div>
 
       {/* Quick Create Form */}
-      <form
+      {manager && <form
         onSubmit={handleCreate}
         className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
       >
@@ -232,7 +234,7 @@ export function UatSupportPanel({
             操作失败：{actionError}
           </div>
         )}
-      </form>
+      </form>}
 
       {/* Filter & List */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
@@ -329,7 +331,7 @@ export function UatSupportPanel({
                   </div>
                 </div>
 
-                <select
+                {manager ? <select
                   aria-label={`修改 ${item.title} 状态`}
                   value={item.status}
                   disabled={patchMut.isPending}
@@ -341,7 +343,7 @@ export function UatSupportPanel({
                       {UAT_STATUS_LABELS[st]}
                     </option>
                   ))}
-                </select>
+                </select> : <span className="text-xs">{UAT_STATUS_LABELS[item.status]}</span>}
               </div>
             ))
           )}

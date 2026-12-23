@@ -13,17 +13,13 @@ from pydantic import (
 )
 
 from app.core.constants import (
-    AcpMode,
-    AiReportType,
     DefectSeverity,
     DefectStageFound,
     DefectStatus,
     DifficultyTier,
-    ReportStatus,
     ReworkTagCode,
     StageName,
     SyncStatus,
-    TriggerableSyncMode,
     UatSupportCategory,
     UatSupportStatus,
     VersionStatus,
@@ -36,17 +32,7 @@ UtcDateTime = Annotated[datetime, AfterValidator(ensure_utc)]
 
 
 class HealthResponse(BaseModel):
-    status: str
-    database_dialect: str
-    sqlite_journal_mode: str | None = None
-    sqlite_foreign_keys: int | None = None
-    viewer_role: str
-    unreleased_version_count: int
-    requirement_count: int
-    open_uat_support_count: int = 0
-    acp_mode: str = "mock_acp"
-    allow_mock_write: bool = False
-    platform: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["ok"] = "ok"
 
 
 class DeveloperBrief(BaseModel):
@@ -424,7 +410,7 @@ class RequirementDetailResponse(RequirementReworkTags):
     initial_planned_start_date: date | None = None
     initial_planned_test_date: date | None = None
     actual_release_date: date | None = None
-    local_schedule_override: bool = False
+    local_schedule_override: bool | None = None
     difficulty: DifficultyTier | None = None
     difficulty_weight: float | None = None
     xl_split_warning: bool
@@ -435,7 +421,7 @@ class RequirementDetailResponse(RequirementReworkTags):
     blocker_next_check_date: date | None = None
     reopen_count: int
     repeat_reopen_review: bool = False
-    row_version: int = 1
+    row_version: int | None = None
     source_url: str | None = None
     last_synced_at: UtcDateTime | None = None
     open_defect_count: int
@@ -479,89 +465,24 @@ class RequirementTimelineResponse(BaseModel):
     uat_support_items: list[UatSupportResponse] = Field(default_factory=list)
 
 
-class SyncTriggerRequest(BaseModel):
-    mode: TriggerableSyncMode = "playwright_mcp"
-    include_completed: bool | None = None
-
-
-class SelectorInfo(BaseModel):
-    file: str | None = None
-    strategy: str | None = None
-    project_id: str | None = None
-    include_completed: bool | None = None
-
-
 class SyncRunResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    selector: SelectorInfo | None = None
-
-    id: int
-    mode: str
     status: SyncStatus
     started_at: UtcDateTime
     finished_at: UtcDateTime | None = None
     total_fetched: int
-    created_count: int
-    updated_count: int
-    reopen_detected_count: int
     unmapped_count: int = 0
+    activity_failed_count: int = 0
     error_code: str | None = None
-    error_message: str | None = None
 
 
 class SyncStatusResponse(BaseModel):
-    selector: SelectorInfo | None = None
     latest_run: SyncRunResponse | None = None
-    recent_runs: list[SyncRunResponse]
-    auth_required: bool
-    auth_message: str | None = None
-    mcp_mode: str
-    mcp_browser_provider: str = "playwright"
-    mcp_launch_strategy: str = "auto"
-    shenbing_list_url: str
-    allow_mock_write: bool = False
-
-
-# --- OpenCode ACP AI Schemas ---
-class AcpStatusResponse(BaseModel):
-    mode: AcpMode
-    reachable: bool
-    protocol_version: int | None = None
-    agent_name: str
-    agent_version: str
-    command_resolved: str
-    message: str
-    direct_llm_enabled: bool = False
-    platform: dict[str, Any] = Field(default_factory=dict)
-
-
-class AiReportGenerateRequest(BaseModel):
-    report_type: AiReportType = "weekly"
-    version_id: int | None = None
-    date_from: date | None = None
-    date_to: date | None = None
-    include_uat_support: bool = True
-    use_ai_polish: bool = True
-    focus_notes: str = Field(default="", max_length=400)
-    mode_override: AcpMode | None = None
-
-
-class AiReportResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    report_type: AiReportType
-    title: str
-    period_start: date
-    period_end: date
-    version_id: int | None = None
-    provider: str
-    acp_session_id: str | None = None
-    status: ReportStatus
-    content_markdown: str
-    error_message: str | None = None
-    created_at: UtcDateTime
+    last_success: SyncRunResponse | None = None
+    due_at: datetime | None = None
+    due_received: bool = False
+    next_due_at: datetime | None = None
 
 
 class LocalRequirementCreate(BaseModel):
@@ -744,12 +665,14 @@ class MergeCandidateResponse(BaseModel):
     requirement_id: int | None
     mirror: MirrorItemResponse
     needs_manual_stage: bool = False
+    stage_review_reason: str | None = None
     is_historical: bool = False
     local: MergeLocalSummary | None = None
     diff_json: list[dict[str, Any]]
     decision_token: str
     expected_local_row_version: int | None
     resolved_at: UtcDateTime | None
+    resolved_by_account_id: int | None = None
     resolved_note: str
     plan_date_skipped_warning: str | None = None
 
@@ -761,7 +684,7 @@ class LocalRequirementChoice(BaseModel):
     local_code: str | None
     external_id: str
     title: str
-    row_version: int
+    row_version: int | None
 
 
 class MergeQueueResponse(BaseModel):

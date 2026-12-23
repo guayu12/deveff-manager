@@ -1,0 +1,14 @@
+:root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
+body { margin: 0; width: 360px; }
+main { padding: 16px; }
+h1 { margin: 0 0 14px; font-size: 17px; }
+label, dt { font-weight: 600; }
+.row { display: flex; gap: 8px; margin-top: 6px; }
+input, button { font: inherit; padding: 6px 8px; border: 1px solid GrayText; border-radius: 5px; }
+input { flex: 1; min-width: 0; }
+button { cursor: pointer; white-space: nowrap; }
+button:disabled { cursor: default; }
+.actions button:first-child { background: #16458a; color: white; border-color: #16458a; }
+p { overflow-wrap: anywhere; margin: 8px 0; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; margin: 12px 0 0; }
+dd { margin: 0; }

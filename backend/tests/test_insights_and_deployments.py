@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.ai.report_service import build_report_context
 from app.models import (
     CollaborationCredit,
     Defect,
@@ -32,7 +31,7 @@ from app.services.mirror_merge_service import change_requirement_version
 
 NOW = datetime(2026, 3, 18, 4, 0, tzinfo=UTC)  # Wed 2026-03-18 12:00 Asia/Shanghai
 EVIL = {"Origin": "http://evil.example.test"}
-LOCAL = {"Origin": "http://127.0.0.1:5173"}
+LOCAL = {"Origin": "http://127.0.0.1:8000"}
 
 
 def bj(month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0) -> datetime:
@@ -521,7 +520,7 @@ def test_markdown_content_and_api_errors(client: TestClient, db_session: Session
     assert client.get("/api/v1/insights/overview", params={"version_id": 9999}).status_code == 404
     plain = client.get("/api/v1/insights/overview/markdown", params=window)
     assert plain.json()["filename"] == "view-b-review-2026-02-17_2026-03-18.md"
-    assert client.get("/api/v1/insights/calibration-guard").status_code == 403
+    assert client.get("/api/v1/insights/calibration-guard").status_code == 404
 
 
 def test_markdown_bad_case_table(db_session: Session) -> None:
@@ -651,20 +650,3 @@ def test_markdown_labels_credit_types_and_estimated_hours(db_session: Session) -
     assert "  - clarification_risk：1 条" in text
     assert "defect_detection" not in text and "  - uat_support" not in text
     assert "已完成预估工时 0 小时" in text
-
-
-def test_weekly_report_counts_resolved_defects_as_closed(db_session: Session) -> None:
-    version = add_version(db_session, "2026.03.0")
-    req = add_req(db_session, "W1", version)
-    for status, resolved in (("resolved", bj(3, 16)), ("closed", bj(3, 17)), ("open", None)):
-        db_session.add(Defect(
-            requirement_id=req.id, version_id=version.id, stage_found="uat_test",
-            severity="P2", title=f"缺陷-{status}", status=status, created_at=bj(3, 13),
-            resolved_at=resolved,
-        ))
-    db_session.commit()
-    ctx = build_report_context(
-        db_session, report_type="weekly",
-        period_start=date(2026, 3, 12), period_end=date(2026, 3, 18),
-    )
-    assert ctx["period_delta"]["defects_resolved"] == 2

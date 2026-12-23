@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from app.models.accounts import Account, LoginSession
 from app.models.base import Base
 from app.models.entities import (
-    AiReport,
     CollaborationCredit,
     Defect,
     Deployment,
@@ -10,7 +10,6 @@ from app.models.entities import (
     Requirement,
     RequirementStageEvent,
     ShenbingMirrorItem,
-    ShenbingRawSnapshot,
     SyncMergeCandidate,
     SyncRun,
     UatSupportItem,
@@ -19,8 +18,9 @@ from app.models.entities import (
 )
 
 __all__ = [
-    "AiReport",
+    "Account",
     "Base",
+    "LoginSession",
     "CollaborationCredit",
     "Defect",
     "Deployment",
@@ -28,7 +28,6 @@ __all__ = [
     "Requirement",
     "RequirementStageEvent",
     "ShenbingMirrorItem",
-    "ShenbingRawSnapshot",
     "SyncMergeCandidate",
     "SyncRun",
     "UatSupportItem",

@@ -140,7 +140,7 @@ function setup(overview: InsightsOverviewResponse = build(true), deployments: De
   };
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <InsightsPage />
+      <InsightsPage manager />
     </QueryClientProvider>,
   );
   return spies;
@@ -306,7 +306,7 @@ it('disables deployment registration when versions fail to load', async () => {
   vi.spyOn(api, 'listVersions').mockRejectedValue(new ApiError('500 Internal Server Error', 500));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <InsightsPage />
+      <InsightsPage manager />
     </QueryClientProvider>,
   );
   expect(await screen.findByText('版本列表加载失败，暂无法登记生产部署，请刷新后重试。')).toHaveAttribute('role', 'alert');

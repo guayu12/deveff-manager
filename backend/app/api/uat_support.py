@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.constants import UatSupportStatus
 from app.core.database import get_db
+from app.core.security import get_manager_write_db
 from app.schemas import (
     UatSupportCreateRequest,
     UatSupportListResponse,
@@ -39,7 +40,7 @@ def get_uat_support_items(
 @router.post("", response_model=UatSupportResponse, status_code=status.HTTP_201_CREATED)
 def post_uat_support_item(
     payload: UatSupportCreateRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_manager_write_db),
 ) -> UatSupportResponse:
     try:
         item = create_uat_support_item(db, payload)
@@ -52,7 +53,7 @@ def post_uat_support_item(
 def patch_uat_support(
     item_id: int,
     payload: UatSupportPatchRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_manager_write_db),
 ) -> UatSupportResponse:
     try:
         item = patch_uat_support_item(db, item_id, payload)

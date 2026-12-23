@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DevEff 神兵同步</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <main>
+    <h1>DevEff 神兵同步</h1>
+    <form>
+      <label for="address">服务端地址</label>
+      <div class="row">
+        <input id="address" type="url" autocomplete="off" spellcheck="false" required>
+        <button type="submit" id="save">保存</button>
+      </div>
+    </form>
+    <p id="configState" role="status"></p>
+    <div class="row actions">
+      <button id="open" type="button">打开看板</button>
+      <button id="sync" type="button">立即同步</button>
+    </div>
+    <p id="syncState" role="status"></p>
+    <dl>
+      <dt>最近尝试</dt><dd id="lastAttempt">暂无</dd>
+      <dt>最近成功</dt><dd id="lastSuccess">暂无</dd>
+      <dt>下一次定时</dt><dd id="nextDue">待连接</dd>
+    </dl>
+  </main>
+</body>
+</html>

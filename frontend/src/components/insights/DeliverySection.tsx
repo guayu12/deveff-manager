@@ -79,7 +79,9 @@ function DeploymentDialog({ versions, initialVersionId, onClose }: {
   );
 }
 
-export function DeliverySection({ delivery, versions, versionId, versionsLoading, versionsError }: {
+export function DeliverySection({
+  manager, delivery, versions, versionId, versionsLoading, versionsError }: {
+  manager: boolean;
   delivery: InsightsDelivery;
   versions: VersionBrief[];
   versionId: number | null;
@@ -103,16 +105,16 @@ export function DeliverySection({ delivery, versions, versionId, versionsLoading
           <Kpi label="生产部署 D" value={String(delivery.deployments_total)} />
           <Kpi label="非计划返工 U" value={String(delivery.unplanned_rework)} />
         </div>
-        <button
+        {manager && <button
           type="button"
           disabled={versionsLoading || versionsError}
           onClick={() => setOpen(true)}
           className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
         >
           登记生产部署
-        </button>
+        </button>}
       </div>
-      {versionsError && (
+      {manager && versionsError && (
         <p role="alert" className="text-xs text-rose-700">版本列表加载失败，暂无法登记生产部署，请刷新后重试。</p>
       )}
 
@@ -139,7 +141,7 @@ export function DeliverySection({ delivery, versions, versionId, versionsLoading
         {remove.error && <p role="alert" className="text-xs text-rose-700">删除失败：{remove.error.message}</p>}
         <DataTable
           caption="最近部署记录"
-          head={['版本', '环境', '非计划', '部署时间', '备注', '操作']}
+          head={['版本', '环境', '非计划', '部署时间', '备注', ...(manager ? ['操作'] : [])]}
           empty={!deployments.isLoading && !deployments.error && (deployments.data ?? []).length === 0 ? NO_DATA : undefined}
         >
           {(deployments.data ?? []).map((d) => (
@@ -149,7 +151,7 @@ export function DeliverySection({ delivery, versions, versionId, versionsLoading
               <Cell>{d.is_unplanned_rework ? '是' : '否'}</Cell>
               <Cell>{formatDateTime(d.deployed_at)}</Cell>
               <Cell>{d.note ?? '—'}</Cell>
-              <Cell>
+              {manager && <Cell>
                 <button
                   type="button"
                   aria-label={`删除部署记录 ${d.version_code} #${d.id}`}
@@ -159,13 +161,13 @@ export function DeliverySection({ delivery, versions, versionId, versionsLoading
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
-              </Cell>
+              </Cell>}
             </tr>
           ))}
         </DataTable>
       </div>
 
-      {open && <DeploymentDialog versions={versions} initialVersionId={versionId} onClose={() => setOpen(false)} />}
+      {manager && open && <DeploymentDialog versions={versions} initialVersionId={versionId} onClose={() => setOpen(false)} />}
     </Section>
   );
 }

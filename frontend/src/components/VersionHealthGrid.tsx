@@ -322,7 +322,7 @@ export function VersionHealthGrid({
 
       {summary.unreleased_versions.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-8 text-center text-sm text-slate-500">
-          当前没有未发布版本。可点击「同步神兵」更新需求。
+          当前没有未发布版本。
         </div>
       ) : null}
       {activeVersions.length > 0 && (
@@ -340,17 +340,17 @@ export function VersionHealthGrid({
           </div>
         </details>
       )}
-      {!!summary.released_versions?.length && onChangeVersionStatus && (
+      {!!summary.released_versions?.length && (
         <details className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
           <summary className="cursor-pointer font-medium">已发布版本（{summary.released_versions.length}）</summary>
           <ul className="mt-2 space-y-1">
             {summary.released_versions.map((version) => (
               <li key={version.id} className="flex items-center gap-2">
                 <span>{version.code} · {version.name}</span>
-                <button type="button" disabled={versionChangePending}
+                {onChangeVersionStatus && <button type="button" disabled={versionChangePending}
                   aria-label={`恢复进行中 ${version.code}`}
                   className="rounded-md border border-slate-200 px-2 py-1 text-xs"
-                  onClick={() => onChangeVersionStatus(version, 'active')}>恢复进行中</button>
+                  onClick={() => onChangeVersionStatus(version, 'active')}>恢复进行中</button>}
               </li>
             ))}
           </ul>

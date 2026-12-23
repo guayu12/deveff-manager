@@ -9,9 +9,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, selectinload
 
 from app.core.constants import map_estimation_to_difficulty
-from app.core.database import begin_immediate_if_sqlite, get_db
+from app.core.database import get_db
+from app.core.security import get_current_account, get_manager_write_db
 from app.core.version_utils import classify_version_code
-from app.models import Requirement, ShenbingMirrorItem, SyncMergeCandidate, Version
+from app.models import Account, Requirement, ShenbingMirrorItem, SyncMergeCandidate, Version
 from app.schemas import (
     LocalRequirementChoice,
     MergeBatchResolve,
@@ -26,7 +27,7 @@ from app.schemas import (
 )
 from app.services.mirror_merge_service import (
     MergeConflict,
-    candidate_needs_review,
+    candidate_stage_review_reason,
     decision_token,
     mirror_revision,
     reconcile_mirror_with_workbench,
@@ -152,34 +153,37 @@ def _matches(row: SyncMergeCandidate | None, version: MergeDecisionVersion | Non
 
 
 @router.post("/merge-queue/batch-resolve")
-def batch_resolve(payload: MergeBatchResolve, db: Session = Depends(get_db)) -> MergeBatchResponse:
+def batch_resolve(
+    payload: MergeBatchResolve,
+    db: Session = Depends(get_manager_write_db),
+    account: Account = Depends(get_current_account),
+) -> MergeBatchResponse:
     ids = set(payload.candidate_ids)
     row_id: int | None = None
     skipped: list[SkippedPlanDates] = []
     try:
-        with begin_immediate_if_sqlite(db):
-            counts = Counter(payload.candidate_ids)
-            duplicates = {key for key, count in counts.items() if count > 1}
-            if duplicates:
-                raise _merge_error(db, 409, duplicates, "批量请求包含重复待确认项。")
-            rows = _locked_candidates(db, ids)
-            invalid = {key for key in ids if not _matches(
-                rows.get(key), payload.expected_decisions.get(key),
-            )}
-            if invalid:
-                raise _merge_error(db, 409, invalid)
-            pending_review = {row.id for row in rows.values() if candidate_needs_review(row)}
-            if pending_review:
-                raise _merge_error(db, 409, pending_review, "来源状态待人工核对，请逐条处理。")
-            for row in rows.values():
-                row_id = row.id
-                if warning := resolve_candidate(db, row, payload.action):
-                    skipped.append(SkippedPlanDates(
-                        candidate_id=row.id, external_id=row.mirror.external_id,
-                        title=row.mirror.title, warning=warning,
-                    ))
-            reconcile_mirror_with_workbench(db)
-            db.commit()
+        counts = Counter(payload.candidate_ids)
+        duplicates = {key for key, count in counts.items() if count > 1}
+        if duplicates:
+            raise _merge_error(db, 409, duplicates, "批量请求包含重复待确认项。")
+        rows = _locked_candidates(db, ids)
+        invalid = {key for key in ids if not _matches(
+            rows.get(key), payload.expected_decisions.get(key),
+        )}
+        if invalid:
+            raise _merge_error(db, 409, invalid)
+        pending_review = {row.id for row in rows.values() if candidate_stage_review_reason(row)}
+        if pending_review:
+            raise _merge_error(db, 409, pending_review, "来源状态待人工核对，请逐条处理。")
+        for row in rows.values():
+            row_id = row.id
+            if warning := resolve_candidate(db, row, payload.action, account_id=account.id):
+                skipped.append(SkippedPlanDates(
+                    candidate_id=row.id, external_id=row.mirror.external_id,
+                    title=row.mirror.title, warning=warning,
+                ))
+        reconcile_mirror_with_workbench(db)
+        db.commit()
     except HTTPException:
         db.rollback()
         raise
@@ -207,36 +211,37 @@ def _conflict_detail(exc: Exception) -> str:
 def resolve(
     candidate_id: Annotated[int, Path(ge=1)],
     payload: MergeResolve,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_manager_write_db),
+    account: Account = Depends(get_current_account),
 ) -> MergeCandidateResponse:
     if candidate_id >= 2**63:
         raise HTTPException(404, "待确认项不存在。")
     try:
-        with begin_immediate_if_sqlite(db):
-            row = _locked_candidates(db, {candidate_id}).get(candidate_id)
-            if row is None or not _matches(row, payload):
-                raise _merge_error(db, 409, {candidate_id})
-            if payload.action == "link_existing":
-                target = (db.get(Requirement, payload.target_requirement_id)
-                          if payload.target_requirement_id is not None else None)
-                if target is None or target.row_version != payload.expected_target_row_version:
-                    raise _merge_error(
-                        db, 409, {candidate_id}, "关联目标已变化，请重新选择本地任务。",
-                    )
-            warning = resolve_candidate(
-                db,
-                row,
-                payload.action,
-                target_requirement_id=payload.target_requirement_id,
-                fields=payload.apply_fields
-                if payload.action == "link_existing"
-                else payload.selected_fields,
-                note=payload.resolved_note,
-                migrate_open_children=payload.migrate_open_children,
-                treat_as_correction=payload.treat_as_correction,
-            )
-            reconcile_mirror_with_workbench(db)
-            db.commit()
+        row = _locked_candidates(db, {candidate_id}).get(candidate_id)
+        if row is None or not _matches(row, payload):
+            raise _merge_error(db, 409, {candidate_id})
+        if payload.action == "link_existing":
+            target = (db.get(Requirement, payload.target_requirement_id)
+                      if payload.target_requirement_id is not None else None)
+            if target is None or target.row_version != payload.expected_target_row_version:
+                raise _merge_error(
+                    db, 409, {candidate_id}, "关联目标已变化，请重新选择本地任务。",
+                )
+        warning = resolve_candidate(
+            db,
+            row,
+            payload.action,
+            account_id=account.id,
+            target_requirement_id=payload.target_requirement_id,
+            fields=payload.apply_fields
+            if payload.action == "link_existing"
+            else payload.selected_fields,
+            note=payload.resolved_note,
+            migrate_open_children=payload.migrate_open_children,
+            treat_as_correction=payload.treat_as_correction,
+        )
+        reconcile_mirror_with_workbench(db)
+        db.commit()
     except HTTPException:
         db.rollback()
         raise
@@ -252,14 +257,16 @@ def resolve(
     return response
 
 
-def _mirror_response(row: ShenbingMirrorItem, *, include_raw: bool) -> MirrorItemResponse:
+def _mirror_response(
+    row: ShenbingMirrorItem, *, include_raw: bool, local: Requirement | None = None,
+) -> MirrorItemResponse:
     excluded = {"revision", "plan_date_warning", "mapped_difficulty"}
     if not include_raw:
         excluded.update(("raw_json", "raw_activity_json"))
     return MirrorItemResponse.model_validate({
         **{field: getattr(row, field) for field in MirrorItemResponse.model_fields
            if field not in excluded},
-        "revision": mirror_revision(row),
+        "revision": mirror_revision(row, local=local),
         "mapped_difficulty": map_estimation_to_difficulty(row.estimation),
         "plan_date_warning": describe_plan_date_order_issue(
             row.planned_start_date, row.planned_test_date,
@@ -274,19 +281,21 @@ def _candidate_response(
     local = MergeLocalSummary.model_validate(row.requirement) if row.requirement else None
     code = row.mirror.version_code
     kind = (version_kinds or {}).get(code or "") or classify_version_code(code)[0]
+    stage_review_reason = candidate_stage_review_reason(row)
     return MergeCandidateResponse.model_validate({
         **{field: getattr(row, field) for field in MergeCandidateResponse.model_fields
            if field not in {
                "mirror", "local", "decision_token", "expected_local_row_version",
-               "needs_manual_stage", "is_historical",
+               "needs_manual_stage", "stage_review_reason", "is_historical",
                "plan_date_skipped_warning",
            }},
-        "needs_manual_stage": candidate_needs_review(row),
+        "needs_manual_stage": stage_review_reason is not None,
+        "stage_review_reason": stage_review_reason,
         "is_historical": (
             row.mirror.is_completed_or_archived or row.mirror.mapped_stage == "completed"
             or kind == "closed_backlog" or row.mirror.version_status == "released"
         ),
-        "mirror": _mirror_response(row.mirror, include_raw=include_raw),
+        "mirror": _mirror_response(row.mirror, include_raw=include_raw, local=row.requirement),
         "local": local,
         "decision_token": decision_token(row),
         "expected_local_row_version": local.row_version if local else None,

@@ -1,7 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { LockKeyhole, ShieldCheck } from 'lucide-react';
-import { api, ApiError } from '../../api/client';
+import { useEffect, useRef, useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
+import { api } from '../../api/client';
 import { useCalibration } from '../../api/hooks';
 import type { DeveloperCalibrationProfile, InsightsQueryParams } from '../../api/types';
 import { customRangeValid, toQueryParams, type FilterState } from './insightsFilters';
@@ -69,8 +68,8 @@ function Dimensions({ profile }: { profile: DeveloperCalibrationProfile }) {
   );
 }
 
-function ExportActions({ userId, params, token, onDenied }: {
-  userId: number; params: InsightsQueryParams; token?: string; onDenied: () => void;
+function ExportActions({ userId, params }: {
+  userId: number; params: InsightsQueryParams;
 }) {
   const [status, setStatus] = useState<'pending' | 'copied' | 'exported' | 'error'>();
   const active = useRef(false);
@@ -82,7 +81,7 @@ function ExportActions({ userId, params, token, onDenied }: {
   async function output(copy: boolean) {
     setStatus('pending');
     try {
-      const { markdown, filename } = await api.getCalibrationMarkdown(userId, params, token);
+      const { markdown, filename } = await api.getCalibrationMarkdown(userId, params);
       if (!active.current) return;
       if (copy) {
         await navigator.clipboard.writeText(markdown);
@@ -93,10 +92,9 @@ function ExportActions({ userId, params, token, onDenied }: {
         try { link.click(); } finally { URL.revokeObjectURL(link.href); }
       }
       setStatus(copy ? 'copied' : 'exported');
-    } catch (error) {
+    } catch {
       if (!active.current) return;
-      if (error instanceof ApiError && error.status === 403) onDenied();
-      else setStatus('error');
+      setStatus('error');
     }
   }
   return (
@@ -110,46 +108,22 @@ function ExportActions({ userId, params, token, onDenied }: {
 }
 
 export function CalibrationSection({ filters }: { filters: FilterState }) {
-  const id = useId();
-  const client = useQueryClient();
-  const [auth, setAuth] = useState<{ attempt: number; token?: string }>({ attempt: 0 });
-  const [draft, setDraft] = useState('');
   const [selected, setSelected] = useState<number>();
-  const session = id + '-' + auth.attempt;
   const params = toQueryParams(filters);
   const valid = customRangeValid(filters);
-  const query = useCalibration(params, session, auth.token, valid);
-  const denied = query.error instanceof ApiError && query.error.status === 403;
+  const query = useCalibration(params, valid);
   const profiles = query.data?.profiles ?? [];
   const profile = profiles.find(row => row.user_id === selected) ?? profiles[0];
-
-  function changeAccess(token?: string) {
-    client.removeQueries({ queryKey: ['insights', 'calibration', session] });
-    setAuth({ attempt: auth.attempt + 1, token });
-    setDraft('');
-    setSelected(undefined);
-  }
 
   return (
     <Section id="calibration-title" title="管理者四维校准底稿">
       <div className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 p-3 text-xs text-slate-700">
-        {denied ? <LockKeyhole size={16} aria-hidden /> : <ShieldCheck size={16} aria-hidden />}
-        <p className="grow">仅供管理者开展 1-on-1 校准。严禁公开比较个人表现或用于末位淘汰。</p>
-        {auth.token && <button className={control} onClick={() => changeAccess()}>重新锁定</button>}
+        <ShieldCheck size={16} aria-hidden />
+        <p>仅供管理者开展 1-on-1 校准。</p>
       </div>
-      {!valid ? <p role="status">请先选择有效周期</p> : denied ? (
-        <form aria-labelledby="calibration-title" autoComplete="off" className="flex flex-wrap items-center gap-2 text-xs"
-          onSubmit={event => { event.preventDefault(); if (draft.trim()) changeAccess(draft.trim()); }}>
-          <label>已锁定 · 输入本地 DEVEFF_MANAGER_TOKEN 解锁
-            <input type="password" autoComplete="off" className={control + ' ml-2 max-w-full'} value={draft}
-              onChange={event => setDraft(event.target.value)} />
-          </label>
-          <button disabled={!draft.trim()} className={control}>解锁</button>
-          {auth.token && <span role="alert" className="text-rose-700">令牌无效或已失效，请重新输入。</span>}
-        </form>
-      ) : query.isError ? (
+      {!valid ? <p role="status">请先选择有效周期</p> : query.isError ? (
         <p role="alert" className="text-xs text-rose-700">校准底稿加载失败 <button className={control} onClick={() => query.refetch()}>重试</button></p>
-      ) : query.isPending ? <p role="status" className="text-xs">正在验证管理者权限…</p> : profile ? (
+      ) : query.isPending ? <p role="status" className="text-xs">正在读取校准底稿…</p> : profile ? (
         <>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <label className="grow">成员（按工号）
@@ -157,8 +131,8 @@ export function CalibrationSection({ filters }: { filters: FilterState }) {
                 {profiles.map(row => <option key={row.user_id} value={row.user_id}>{row.employee_id} · {row.name}</option>)}
               </select>
             </label>
-            <ExportActions key={JSON.stringify([session, params, profile.user_id])} userId={profile.user_id}
-              params={params} token={auth.token} onDenied={() => changeAccess()} />
+            <ExportActions key={JSON.stringify([params, profile.user_id])} userId={profile.user_id}
+              params={params} />
           </div>
           <Dimensions profile={profile} />
         </>

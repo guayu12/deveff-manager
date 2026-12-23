@@ -13,8 +13,6 @@ from uuid import uuid4
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.collector.base import ScrapedRequirement
-from app.collector.identity import resolve_or_create_user
 from app.core.constants import (
     DIFFICULTY_WEIGHTS,
     DifficultyTier,
@@ -42,6 +40,8 @@ from app.services.stage_diff_service import (
     sync_scraped_requirements,
     validate_plan_dates,
 )
+from app.shenbing.identity import resolve_or_create_user
+from app.shenbing.records import ScrapedRequirement
 
 PLAN_FIELDS = ("planned_start_date", "planned_test_date")
 FIELD_LABELS = {
@@ -265,7 +265,8 @@ def _signature(values: Any) -> str:
     ).hexdigest()
 
 
-def mirror_revision(mirror: ShenbingMirrorItem) -> str:
+def mirror_revision(mirror: ShenbingMirrorItem, *, local: Requirement | None = None) -> str:
+    include_activity = not _already_completed(local, mirror)
     return _signature({
         **{
             field: getattr(mirror, field) for field in _SOURCE_FIELDS
@@ -274,29 +275,39 @@ def mirror_revision(mirror: ShenbingMirrorItem) -> str:
         "external_id": mirror.external_id,
         "raw_stage": mirror.raw_stage,
         "mapped_stage": mirror.mapped_stage,
-        "stage_activity": mirror.raw_activity_json,
-        "activity_sync_error": mirror.activity_sync_error,
+        **({
+            "stage_activity": mirror.raw_activity_json,
+            "activity_sync_error": mirror.activity_sync_error,
+            "last_synced_at": ensure_utc(mirror.last_synced_at),
+        } if include_activity else {}),
         "stage_observation": mirror.stage_observation,
         "source_url": mirror.source_url,
         "sync_state": mirror.sync_state,
         "is_ignored": mirror.is_ignored,
-        "last_synced_at": ensure_utc(mirror.last_synced_at),
     })
 
 
-def _candidate_signature(mirror: ShenbingMirrorItem, *, include_estimation: bool) -> str:
+def _candidate_signature(
+    mirror: ShenbingMirrorItem, *, include_estimation: bool,
+    legacy_activity_pending: bool | None = None,
+) -> str:
     values = _source_values(mirror)
     if include_estimation and values["difficulty"] is not None:
         values["estimation"] = mirror.estimation
     else:
         # Keep earlier field-only decisions valid when there is no difficulty conflict.
         del values["difficulty"]
-    return _signature({
-        **values, "raw_stage": mirror.raw_stage,
-        "is_completed_or_archived": mirror.is_completed_or_archived,
-        "owner_source": mirror.owner_source, "developer_count": mirror.developer_count,
-        "activity_pending": mirror.activity_sync_error is not None,
-    })
+    values.update(
+        raw_stage=mirror.raw_stage, is_completed_or_archived=mirror.is_completed_or_archived,
+        owner_source=mirror.owner_source, developer_count=mirror.developer_count,
+    )
+    if legacy_activity_pending is not None:
+        values["activity_pending"] = legacy_activity_pending
+    return _signature(values)
+
+
+def _already_completed(req: Requirement | None, mirror: ShenbingMirrorItem) -> bool:
+    return req is not None and req.current_stage == mirror.mapped_stage == "completed"
 
 
 def decision_token(candidate: SyncMergeCandidate) -> str:
@@ -306,24 +317,36 @@ def decision_token(candidate: SyncMergeCandidate) -> str:
         "candidate_updated_at": ensure_utc(candidate.updated_at),
         "candidate_status": candidate.status,
         "candidate_diff": candidate.diff_json,
-        "mirror": mirror_revision(candidate.mirror),
+        "mirror": mirror_revision(candidate.mirror, local=req),
         "local": [req.id, req.row_version] if req else None,
     })
 
 
-def candidate_needs_review(candidate: SyncMergeCandidate) -> bool:
+def _stages_match(req: Requirement, mirror: ShenbingMirrorItem) -> bool:
     return (
-        candidate.candidate_type != "missing_from_source"
-        and (_source_stage_uncertain(candidate.mirror) or any(
-            field["field"] == "needs_manual_stage" for field in candidate.diff_json or []
-        ))
+        mirror.mapped_stage == req.current_stage
+        or (mirror.mapped_stage == "uat_test" and req.current_stage == "uat_acceptance")
     )
 
 
-def _source_stage_uncertain(mirror: ShenbingMirrorItem) -> bool:
-    return (
-        mirror.mapped_stage is None or mirror.activity_sync_error is not None
-        or (mirror.is_completed_or_archived and mirror.mapped_stage != "completed")
+def _stage_review_reason(
+    mirror: ShenbingMirrorItem, req: Requirement | None = None,
+) -> str | None:
+    if mirror.mapped_stage is None:
+        return "神兵阶段尚未映射，请先补齐映射。"
+    if mirror.is_completed_or_archived and mirror.mapped_stage != "completed":
+        return "神兵阶段与来源的完成或归档标记不一致。"
+    if req and req.is_archived and mirror.sync_state == "active" and not _is_baseline(mirror):
+        return "本地已归档，神兵仍处于活动状态。"
+    return None
+
+
+def candidate_stage_review_reason(candidate: SyncMergeCandidate) -> str | None:
+    if candidate.candidate_type == "missing_from_source":
+        return None
+    return _stage_review_reason(
+        candidate.mirror,
+        candidate.requirement if candidate.candidate_type == "field_conflict" else None,
     )
 
 
@@ -341,9 +364,7 @@ def build_diff(db: Session, req: Requirement, mirror: ShenbingMirrorItem) -> lis
         **{field: getattr(req, field) for field in PLAN_FIELDS},
     }
     warning = describe_plan_date_order_issue(*(getattr(mirror, field) for field in PLAN_FIELDS))
-    stage_matches = mirror.mapped_stage == req.current_stage or (
-        mirror.mapped_stage == "uat_test" and req.current_stage == "uat_acceptance"
-    )
+    stage_matches = _stages_match(req, mirror)
     diffs = []
     for field, value in _source_values(mirror).items():
         if (field in PLAN_FIELDS and warning) or (field == "current_stage" and stage_matches):
@@ -374,18 +395,13 @@ def build_diff(db: Session, req: Requirement, mirror: ShenbingMirrorItem) -> lis
             "local_schedule_override": field in PLAN_FIELDS and req.local_schedule_override,
         }
         diffs.append(diff)
-    local_completed = req.current_stage == "completed" or req.is_archived
-    if (
-        _source_stage_uncertain(mirror)
-        or (stage_matches and _is_baseline(mirror) != local_completed)
-    ):
+    if _stage_review_reason(mirror, req):
         diffs.append({
             "field": "needs_manual_stage",
             "label": "来源阶段待核对",
             "local_value": req.current_stage,
             "mirror_value": mirror.mapped_stage,
             "raw_mirror_value": mirror.raw_stage,
-            "activity_time_note": "请核对来源原始阶段及完成或归档标记。",
             "local_schedule_override": False,
         })
     return cast(list[dict[str, Any]], json.loads(json.dumps(diffs, default=str)))
@@ -427,13 +443,26 @@ def reconcile_mirror_with_workbench(db: Session) -> None:
             signature = _candidate_signature(mirror, include_estimation=True)
         else:
             diff = build_diff(db, req, mirror)
-            signature = _candidate_signature(
-                mirror, include_estimation=any(row["field"] == "difficulty" for row in diff),
-            )
+            include_estimation = any(row["field"] == "difficulty" for row in diff)
+            signature = _candidate_signature(mirror, include_estimation=include_estimation)
             old_conflict = candidates.get((mirror.id, "field_conflict"))
-            if old_conflict and old_conflict.suppressed_signature != signature:
-                old_conflict.suppressed_signature = None
+            if old_conflict and old_conflict.suppressed_signature not in (None, signature):
+                # rc1 included a dynamic bit. Only carry over a matching business observation.
+                if old_conflict.status == "kept_local" and any(
+                    old_conflict.suppressed_signature == _candidate_signature(
+                        mirror, include_estimation=include_estimation, legacy_activity_pending=bit,
+                    )
+                    for bit in (False, True)
+                ):
+                    old_conflict.mirror_signature = old_conflict.suppressed_signature = signature
+                else:
+                    old_conflict.suppressed_signature = None
             if not diff:
+                if (
+                    old_conflict and old_conflict.status == "pending"
+                    and all(row["field"] == "needs_manual_stage" for row in old_conflict.diff_json)
+                ):
+                    old_conflict.diff_json = []
                 continue
             kind = "field_conflict"
         key = (mirror.id, kind)
@@ -457,6 +486,7 @@ def reconcile_mirror_with_workbench(db: Session) -> None:
         candidate.suppressed_signature = None
         candidate.status = "pending"
         candidate.resolved_at = None
+        candidate.resolved_by_account_id = None
         candidate.resolved_note = ""
 
     for key, candidate in candidates.items():
@@ -558,14 +588,11 @@ def _backfill_baseline_evidence(
     stamp = utcnow()
     db.add(RequirementStageEvent(
         requirement_id=req.id, from_stage=req.current_stage, to_stage=req.current_stage,
-        event_type="evidence_backfill", source="mcp_diff", data_confidence="confirmed",
+        event_type="evidence_backfill", source="shenbing_diff", data_confidence="confirmed",
         occurred_at=stamp, observed_at=stamp, source_occurred_at=dynamic,
         raw_stage=mirror.raw_stage, note="补采到已导入完成卡的历史动态。",
         source_evidence="activity", source_observation=mirror.stage_observation,
     ))
-    if req.actual_release_date is None:
-        req.actual_release_date = business_today(dynamic)
-        req.row_version += 1
 
 
 def change_requirement_version(
@@ -635,6 +662,8 @@ def _apply_fields(
     treat_as_correction: bool = False,
     initial_link: bool = False,
 ) -> None:
+    if fields and mirror.mapped_stage is None:
+        raise MergeConflict("神兵阶段尚未映射，请先修正映射。")
     if not set(fields) <= FIELD_LABELS.keys():
         raise MergeConflict("包含不可合并的字段。")
     if set(fields).intersection(PLAN_FIELDS):
@@ -674,18 +703,19 @@ def _apply_fields(
             req.xl_split_warning = mapped == "XL"
         elif field == "current_stage" and mirror.mapped_stage:
             local_at = latest_local_stage_time(db, req)
-            evidence, timestamp, _ = _stage_evidence(mirror, local_at)
-            _, dynamic, _ = _stage_evidence(mirror)
+            evidence, dynamic, _ = _stage_evidence(mirror)
+            older = dynamic is not None and dynamic < local_at
+            timestamp = None if older else dynamic
             fact = _baseline_date(mirror, dynamic)
             baseline = (initial_link and _is_baseline(mirror)) or (
                 _same_link_baseline(db, req, mirror, fact)
             )
             baseline_time = fact if baseline else None
-            correction = treat_as_correction or bool(evidence and evidence < local_at)
+            correction = treat_as_correction or older
             try:
                 apply_stage_transition(
                     db, req, mirror.mapped_stage,
-                    source="mcp_diff",
+                    source="shenbing_diff",
                     occurred_at=timestamp,
                     observed_at=now,
                     source_occurred_at=baseline_time or evidence,
@@ -741,13 +771,16 @@ def link_shenbing(
         db, req, mirror, fields, migrate_open_children=migrate_open_children,
         treat_as_correction=treat_as_correction, initial_link=True,
     )
-    if _is_baseline(mirror) and req.current_stage == initial_stage:
+    if (
+        mirror.mapped_stage is not None and _is_baseline(mirror)
+        and req.current_stage == initial_stage
+    ):
         _, dynamic, _ = _stage_evidence(mirror)
         fact = _baseline_date(mirror, dynamic)
         stamp = utcnow()
         db.add(RequirementStageEvent(
             requirement_id=req.id, from_stage=req.current_stage, to_stage=req.current_stage,
-            event_type="baseline_import", source="mcp_diff", data_confidence="confirmed",
+            event_type="baseline_import", source="shenbing_diff", data_confidence="confirmed",
             occurred_at=stamp, observed_at=stamp, source_occurred_at=fact,
             raw_stage=mirror.raw_stage, note="首次关联：来源已完成或归档。",
             source_observation=mirror.stage_observation,
@@ -777,6 +810,7 @@ def resolve_candidate(
     candidate: SyncMergeCandidate,
     action: str,
     *,
+    account_id: int,
     target_requirement_id: int | None = None,
     fields: Sequence[str] | None = None,
     note: str = "",
@@ -814,7 +848,7 @@ def resolve_candidate(
             db,
             [scraped],
             synced_at=utcnow(),
-            event_source="mcp_diff",
+            event_source="shenbing_diff",
             data_confidence="confirmed",
             baseline_import=_is_baseline(mirror),
             baseline_dynamic=_stage_evidence(mirror)[1] is not None,
@@ -835,6 +869,8 @@ def resolve_candidate(
     elif req is None:
         raise MergeConflict("本地需求已不存在。")
     elif action == "apply_mirror":
+        if mirror.mapped_stage is None:
+            raise MergeConflict("神兵阶段尚未映射，请先修正映射。")
         if fields is None:
             warning = describe_plan_date_order_issue(*(getattr(mirror, f) for f in PLAN_FIELDS))
         elif set(fields).intersection(PLAN_FIELDS):
@@ -859,5 +895,6 @@ def resolve_candidate(
         candidate.status = "archived"
     candidate.resolved_note = note
     candidate.resolved_at = utcnow()
+    candidate.resolved_by_account_id = account_id
     db.flush()
     return warning

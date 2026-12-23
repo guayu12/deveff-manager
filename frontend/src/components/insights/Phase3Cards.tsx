@@ -2,10 +2,10 @@ import { CalibrationSection } from './CalibrationSection';
 import { DevExPulseSection } from './DevExPulseSection';
 import type { FilterState } from './insightsFilters';
 
-export function Phase3Cards({ filters }: { filters: FilterState }) {
+export function Phase3Cards({ filters, manager }: { filters: FilterState; manager: boolean }) {
   return (
     <>
-      <CalibrationSection filters={filters} />
+      {manager && <CalibrationSection filters={filters} />}
       <DevExPulseSection />
     </>
   );

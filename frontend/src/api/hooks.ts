@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from './client';
 import type {
-  AiReportGenerateRequest,
   DefectCreateRequest,
   DefectStatus,
   DeploymentCreate,
@@ -11,7 +10,6 @@ import type {
   MergeResolve,
   MirrorLinkRequest,
   StageName,
-  TriggerableSyncMode,
   UatSupportCreateRequest,
   UatSupportPatchRequest,
   UatSupportStatus,
@@ -34,8 +32,6 @@ export const queryKeys = {
     assignee_id?: number | null;
     status?: UatSupportStatus | null;
   }) => ['uat-support', filters] as const,
-  acpStatus: ['ai', 'acp', 'status'] as const,
-  aiReports: ['ai', 'reports'] as const,
 };
 
 export function useSyncStatus() {
@@ -119,25 +115,6 @@ export function usePatchUatSupport() {
   });
 }
 
-export function useTriggerSync() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ mode, includeFinished }: { mode: TriggerableSyncMode; includeFinished?: boolean }) =>
-      api.triggerSync(mode, includeFinished),
-    onSuccess: async () => {
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: queryKeys.syncStatus }),
-        qc.invalidateQueries({ queryKey: ['merge-queue'] }),
-        qc.invalidateQueries({ queryKey: ['mirror-items'] }),
-        qc.invalidateQueries({ queryKey: ['versions'] }),
-        qc.invalidateQueries({ queryKey: ['workbench'] }),
-        qc.invalidateQueries({ queryKey: ['uat-support'] }),
-        qc.invalidateQueries({ queryKey: ['requirements'] }),
-      ]);
-    },
-  });
-}
-
 export function usePatchRequirement() {
   const qc = useQueryClient();
   return useMutation({
@@ -197,31 +174,6 @@ export function usePatchDefectStatus() {
   });
 }
 
-// --- OpenCode ACP Hooks ---
-export function useAcpStatus() {
-  return useQuery({
-    queryKey: queryKeys.acpStatus,
-    queryFn: api.getAcpStatus,
-  });
-}
-
-export function useAiReports() {
-  return useQuery({
-    queryKey: queryKeys.aiReports,
-    queryFn: api.listAiReports,
-  });
-}
-
-export function useGenerateAiReport() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (payload: AiReportGenerateRequest) => api.generateAiReport(payload),
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: queryKeys.aiReports });
-    },
-  });
-}
-
 export function useRequirementSearch(
   q: string, unassigned: boolean, includeArchived: boolean, enabled: boolean,
 ) {
@@ -236,8 +188,8 @@ export function useMergeQueue() {
   return useQuery({ queryKey: ['merge-queue'], queryFn: api.getMergeQueue });
 }
 
-export function useMergeQueueSummary() {
-  return useQuery({ queryKey: ['merge-queue', 'summary'], queryFn: api.getMergeQueueSummary });
+export function useMergeQueueSummary(enabled: boolean) {
+  return useQuery({ queryKey: ['merge-queue', 'summary'], queryFn: api.getMergeQueueSummary, enabled });
 }
 
 export function useUnlinkedMirrors(enabled: boolean) {
@@ -352,18 +304,14 @@ export function useDeleteDeployment() {
   return useMutation({ mutationFn: (id: number) => api.deleteDeployment(id), onSuccess: refresh });
 }
 
-// A new, non-secret session identifier separates each unlock attempt and page mount.
-export function useCalibration(
-  params: InsightsQueryParams, session: string, managerToken?: string, enabled = true,
-) {
+export function useCalibration(params: InsightsQueryParams, enabled: boolean) {
   return useQuery({
-    queryKey: ['insights', 'calibration', session, params],
-    queryFn: () => api.getCalibration(params, managerToken),
+    queryKey: ['insights', 'calibration', params],
+    queryFn: () => api.getCalibration(params),
     enabled,
     staleTime: 0,
     gcTime: 0,
     retry: false,
-    refetchOnWindowFocus: false,
   });
 }
 

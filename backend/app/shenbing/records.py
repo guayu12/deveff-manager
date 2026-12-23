@@ -1,29 +1,10 @@
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
-from app.core.constants import DifficultyTier, StageName, SyncMode, SyncStatus
-
-
-class AuthRequiredError(RuntimeError):
-    """Raised immediately when Shenbing redirects to an intranet SSO login page."""
-
-    error_code = "AUTH_REQUIRED"
-
-    def __init__(self, message: str, *, current_url: str = "") -> None:
-        super().__init__(message)
-        self.current_url = current_url
-
-
-class CollectorToolError(RuntimeError):
-    """Raised when an MCP browser tool returns result.is_error == True."""
-
-    def __init__(self, tool_name: str, message: str) -> None:
-        super().__init__(f"MCP tool '{tool_name}' failed: {message}")
-        self.tool_name = tool_name
+from app.core.constants import DifficultyTier, StageName
 
 
 @dataclass(slots=True)
@@ -72,27 +53,3 @@ class ScrapedRequirement:
     source_updated_at: datetime | None = None
     owner_source: str | None = None
     developer_count: int | None = None
-
-
-@dataclass(slots=True)
-class CollectionResult:
-    items: list[ScrapedRequirement] = field(default_factory=list)
-    capture_method: str = "mock"
-    source_url: str = ""
-    status: SyncStatus = "success"
-    raw_payload_json: dict[str, Any] | list[Any] | None = None
-    raw_text: str | None = None
-    unmapped_items: list[dict[str, str]] = field(default_factory=list)
-    expected_total: int | None = None
-    pagination_complete: bool = False
-    can_mark_missing: bool = False
-    project_scope: str | None = None
-    note: str | None = None
-
-
-class BaseShenbingCollector(ABC):
-    mode: SyncMode
-
-    @abstractmethod
-    async def collect(self) -> CollectionResult:
-        """Collect structured Shenbing requirements and optional sanitized snapshot payload."""

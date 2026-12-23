@@ -133,7 +133,6 @@ def test_backlog_risk_and_open_children_follow_requirement_version(
 ) -> None:
     from datetime import timedelta
 
-    from app.ai.report_service import build_report_context
     from app.models import UatSupportItem
 
     def version(code: str) -> int:
@@ -171,25 +170,6 @@ def test_backlog_risk_and_open_children_follow_requirement_version(
     supports_url = "/api/v1/uat-support"
     assert client.get(supports_url).json()["open_count"] == 0
     assert client.get(supports_url, params={"version_id": backlog}).json()["open_count"] == 1
-    report = build_report_context(
-        db_session, report_type="daily", period_start=now.date(), period_end=now.date(),
-    )
-    assert report["period_snapshot"]["defects_open_p0_p1"] == 0
-    assert report["period_snapshot"]["stalled_requirements"] == []
-    assert report["uat_support_summary"]["open_count"] == 0
-    historical = build_report_context(
-        db_session, report_type="daily", period_start=now.date(), period_end=now.date(),
-        version_id=monthly,
-    )
-    assert historical["period_delta"]["defects_resolved"] == 1
-    assert historical["uat_support_summary"]["resolved_in_period"] == 1
-    assert historical["uat_support_summary"]["resolved_hours_in_period"] == 9
-    parked = build_report_context(
-        db_session, report_type="daily", period_start=now.date(), period_end=now.date(),
-        version_id=backlog,
-    )
-    assert parked["period_snapshot"]["defects_open_p0_p1"] == 0
-    assert parked["uat_support_summary"]["open_count"] == 0
     closed_support = client.get(supports_url, params={"version_id": monthly, "status": "resolved"})
     assert closed_support.json()["resolved_count"] == 1
     assert closed_support.json()["items"][0]["id"] == supports[1].id

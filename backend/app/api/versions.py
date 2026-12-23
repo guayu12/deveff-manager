@@ -7,7 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.database import begin_immediate_if_sqlite, get_db
+from app.core.database import get_db
+from app.core.security import get_manager_write_db
 from app.core.time_utils import ensure_utc, utcnow
 from app.core.version_utils import classify_version_code
 from app.models import Version
@@ -32,7 +33,10 @@ def _validate_schedule(freeze: date | None, release: date | None) -> None:
 
 
 @router.post("", status_code=201)
-def create_version(payload: VersionCreate, db: Session = Depends(get_db)) -> VersionBrief:
+def create_version(
+    payload: VersionCreate,
+    db: Session = Depends(get_manager_write_db),
+) -> VersionBrief:
     _validate_schedule(payload.planned_freeze_date, payload.planned_release_date)
     kind, prefix = classify_version_code(payload.code)
     version = Version(
@@ -51,25 +55,24 @@ def create_version(payload: VersionCreate, db: Session = Depends(get_db)) -> Ver
 
 @router.patch("/{version_id}")
 def patch_version(
-    version_id: int, payload: VersionPatch, db: Session = Depends(get_db),
+    version_id: int, payload: VersionPatch, db: Session = Depends(get_manager_write_db),
 ) -> VersionBrief:
-    with begin_immediate_if_sqlite(db):
-        version = db.scalar(select(Version).where(Version.id == version_id).with_for_update())
-        if version is None:
-            raise HTTPException(404, "版本不存在。")
-        if payload.expected_updated_at is not None and (
-            ensure_utc(version.updated_at) != payload.expected_updated_at
-        ):
-            raise HTTPException(409, "版本已变化，请刷新后重新确认。")
-        changes = payload.model_dump(exclude_unset=True, exclude={"expected_updated_at"})
-        if {"planned_freeze_date", "planned_release_date"} & changes.keys():
-            _validate_schedule(
-                changes.get("planned_freeze_date", version.planned_freeze_date),
-                changes.get("planned_release_date", version.planned_release_date),
-            )
-        for field, value in changes.items():
-            setattr(version, field, value)
-        if changes:
-            version.updated_at = utcnow()
-        db.commit()
+    version = db.scalar(select(Version).where(Version.id == version_id).with_for_update())
+    if version is None:
+        raise HTTPException(404, "版本不存在。")
+    if payload.expected_updated_at is not None and (
+        ensure_utc(version.updated_at) != payload.expected_updated_at
+    ):
+        raise HTTPException(409, "版本已变化，请刷新后重新确认。")
+    changes = payload.model_dump(exclude_unset=True, exclude={"expected_updated_at"})
+    if {"planned_freeze_date", "planned_release_date"} & changes.keys():
+        _validate_schedule(
+            changes.get("planned_freeze_date", version.planned_freeze_date),
+            changes.get("planned_release_date", version.planned_release_date),
+        )
+    for field, value in changes.items():
+        setattr(version, field, value)
+    if changes:
+        version.updated_at = utcnow()
+    db.commit()
     return VersionBrief.model_validate(version)

@@ -5,12 +5,11 @@ import {
   usePatchVersion,
   useRequirementSearch,
   useSyncStatus,
-  useTriggerSync,
   useWorkbenchSchedule,
   useWorkbenchSummary,
   useWorkbenchWorkload,
 } from '../api/hooks';
-import { STAGE_LABELS, STAGE_ORDER, type StageName, type TriggerableSyncMode } from '../api/types';
+import { STAGE_LABELS, STAGE_ORDER, type StageName } from '../api/types';
 import { CreateLocalRequirementModal } from '../components/CreateLocalRequirementModal';
 import { MergeQueueModal } from '../components/MergeQueueModal';
 import { RequirementDrawer } from '../components/RequirementDrawer';
@@ -23,7 +22,7 @@ import { WorkloadCard } from '../components/WorkloadCard';
 type WorkbenchTab = 'workload' | 'schedule' | 'uat_support';
 const TAB_ORDER: WorkbenchTab[] = ['workload', 'schedule', 'uat_support'];
 
-export function WorkbenchPage() {
+export function WorkbenchPage({ manager }: { manager: boolean }) {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('workload');
   const [selectedVersionId, setSelectedVersionId] = useState<number | null>(null);
   const [selectedStage, setSelectedStage] = useState<StageName | ''>('');
@@ -34,7 +33,7 @@ export function WorkbenchPage() {
 
   const [mergeOpen, setMergeOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
-  const mergeQuery = useMergeQueueSummary();
+  const mergeQuery = useMergeQueueSummary(manager);
   const patchVersion = usePatchVersion();
   const [searchOpen, setSearchOpen] = useState(false);
   const [requirementSearch, setRequirementSearch] = useState('');
@@ -44,7 +43,6 @@ export function WorkbenchPage() {
     requirementSearch.trim(), unassignedOnly, includeArchived, searchOpen,
   );
   const syncStatusQuery = useSyncStatus();
-  const triggerSync = useTriggerSync();
   const summaryQuery = useWorkbenchSummary();
   const workloadQuery = useWorkbenchWorkload({
     version_id: selectedVersionId,
@@ -52,10 +50,6 @@ export function WorkbenchPage() {
     alerts_only: alertsOnly,
   });
   const scheduleQuery = useWorkbenchSchedule(scheduleWeeks, selectedVersionId);
-
-  const handleTriggerSync = (mode: TriggerableSyncMode, includeFinished?: boolean) => {
-    triggerSync.mutate({ mode, includeFinished });
-  };
 
   const handleTabKeyDown = (e: React.KeyboardEvent, current: WorkbenchTab) => {
     const idx = TAB_ORDER.indexOf(current);
@@ -84,15 +78,12 @@ export function WorkbenchPage() {
 
   return (
     <div className="space-y-5">
-      {/* Top 1: Shenbing MCP Collector Sync Status Bar */}
       <SyncStatusBar
-        syncStatus={syncStatusQuery.data}
-        isLoading={syncStatusQuery.isLoading}
-        isSyncing={triggerSync.isPending}
-        syncError={triggerSync.isError ? triggerSync.error.message : null}
-        onTriggerSync={handleTriggerSync}
+        status={syncStatusQuery.data}
+        loading={syncStatusQuery.isLoading}
+        failed={syncStatusQuery.isError}
         pendingCount={mergeQuery.data?.pending_total}
-        onOpenQueue={() => setMergeOpen(true)}
+        onOpenQueue={manager ? () => setMergeOpen(true) : undefined}
       />
 
       {/* Top 2: Parallel <=3 Versions Health Summary */}
@@ -104,12 +95,12 @@ export function WorkbenchPage() {
         onSelectVersion={setSelectedVersionId}
         versionChangePending={patchVersion.isPending}
         versionChangeError={patchVersion.error?.message}
-        onSaveVersionSchedule={(id, payload) => patchVersion.mutateAsync({ id, payload })}
-        onChangeVersionStatus={(version, status) => patchVersion.mutate({
+        onSaveVersionSchedule={manager ? (id, payload) => patchVersion.mutateAsync({ id, payload }) : undefined}
+        onChangeVersionStatus={manager ? (version, status) => patchVersion.mutate({
           id: version.id, payload: { status, expected_updated_at: version.updated_at },
         }, { onSuccess: () => {
           if (selectedVersionId === version.id && status === 'released') setSelectedVersionId(null);
-        } })}
+        } }) : undefined}
       />
 
       {/* Main Workspace Tabs */}
@@ -193,8 +184,8 @@ export function WorkbenchPage() {
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium">
               待分配 / 全部需求检索
             </button>
-            <button type="button" onClick={() => setCreateOpen(true)}
-              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white">+ 新建本地任务</button>
+            {manager && <button type="button" onClick={() => setCreateOpen(true)}
+              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white">+ 新建本地任务</button>}
           </div>
 
           {activeTab === 'workload' && (
@@ -306,7 +297,9 @@ export function WorkbenchPage() {
             </div>
           ) : filteredCards.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-              暂无匹配人员卡片。可调整筛选条件、点击顶部「同步神兵」或在「AI 协同」中导入神兵数据。
+              {workloadQuery.data?.developers.length
+                ? '暂无匹配人员卡片。请调整筛选条件。'
+                : '当前范围暂无人员负荷数据。可调整版本或阶段筛选。'}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -347,6 +340,7 @@ export function WorkbenchPage() {
           hidden={activeTab !== 'uat_support'}
         >
           <UatSupportPanel
+            manager={manager}
             versions={summaryQuery.data?.unreleased_versions ?? []}
             developers={summaryQuery.data?.developers ?? []}
             selectedVersionId={selectedVersionId}
@@ -357,13 +351,14 @@ export function WorkbenchPage() {
 
       {/* Right Governance Drawer */}
       <RequirementDrawer
+        manager={manager}
         requirementId={selectedRequirementId}
         developers={summaryQuery.data?.developers ?? []}
         onClose={() => setSelectedRequirementId(null)}
-        onOpenQueue={() => { setSelectedRequirementId(null); setMergeOpen(true); }}
+        onOpenQueue={manager ? () => { setSelectedRequirementId(null); setMergeOpen(true); } : undefined}
       />
-      {mergeOpen && <MergeQueueModal onClose={() => setMergeOpen(false)} />}
-      {createOpen && <CreateLocalRequirementModal
+      {manager && mergeOpen && <MergeQueueModal onClose={() => setMergeOpen(false)} />}
+      {manager && createOpen && <CreateLocalRequirementModal
         developers={summaryQuery.data?.developers ?? []}
         onClose={() => setCreateOpen(false)}
         onCreated={(id) => { setCreateOpen(false); setSelectedRequirementId(id); }}

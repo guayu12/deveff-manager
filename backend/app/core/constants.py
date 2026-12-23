@@ -11,7 +11,6 @@ EventType = Literal[
     "enter", "active_start", "reopen", "correction", "exit",
     "baseline_import", "evidence_backfill",
 ]
-EventSource = Literal["mcp_diff", "manual", "mock"]
 DataConfidence = Literal["high", "confirmed", "observed_diff"]
 ReworkTagCode = Literal["cross_test", "code_review", "uat_test", "uat_acceptance"]
 REWORK_TAG_LABELS_ZH: dict[ReworkTagCode, str] = {
@@ -35,15 +34,10 @@ DefectStageFound = Literal[
 ]
 DefectSeverity = Literal["P0", "P1", "P2", "P3"]
 DefectStatus = Literal["open", "in_progress", "resolved", "closed"]
-SyncMode = Literal["mock", "playwright_mcp"]
-TriggerableSyncMode = Literal["playwright_mcp", "mock"]
-SyncStatus = Literal["running", "success", "partial", "empty", "auth_required", "failed"]
+SyncStatus = Literal["success", "partial", "empty", "failed"]
 
 UatSupportCategory = Literal["env_setup", "qa_consult", "issue_triage", "release_prep"]
 UatSupportStatus = Literal["open", "in_progress", "resolved"]
-AiReportType = Literal["daily", "weekly", "monthly"]
-ReportStatus = Literal["completed", "template_only", "rejected_ethics", "cancelled", "failed"]
-AcpMode = Literal["mock_acp", "opencode_acp"]
 
 STAGE_ORDER: tuple[StageName, ...] = (
     "new", "tech_review", "development", "uat_test", "uat_acceptance", "completed",

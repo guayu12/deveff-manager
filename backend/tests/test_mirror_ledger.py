@@ -1,29 +1,36 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from conftest import ORIGIN, seed_session
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from app.collector import playwright_collector
-from app.collector.base import ScrapedRequirement
-from app.core.config import Settings
-from app.core.constants import map_estimation_to_difficulty
-from app.core.database import get_db
+from app.core.constants import STAGE_ORDER, map_estimation_to_difficulty
+from app.core.security import SESSION_COOKIE
 from app.main import create_app
-from app.models import Requirement, RequirementStageEvent, ShenbingMirrorItem, UserIdentity, Version
+from app.models import (
+    Requirement,
+    RequirementStageEvent,
+    ShenbingMirrorItem,
+    SyncMergeCandidate,
+    UserIdentity,
+    Version,
+)
 from app.services import mirror_merge_service
 from app.services.mirror_merge_service import (
     MergeConflict,
+    decision_token,
     reconcile_mirror_with_workbench,
     upsert_mirror_ledger,
 )
 from app.services.quality_service import compute_stage_durations_hours, evaluate_stall_status
 from app.services.stage_diff_service import apply_stage_transition
+from app.shenbing import parser
+from app.shenbing.records import ScrapedRequirement
 
 STAMP = datetime(2026, 12, 17, 10, tzinfo=UTC)
 
@@ -50,52 +57,31 @@ def _resolve(client: TestClient, row: dict, action: str, **extra):
     })
 
 
-@pytest.mark.parametrize("entry", ["api_fetch", "xhr", "dom"])
-async def test_terminal_sources_import_once_and_reject_conflicting_api_ids(
-    entry: str, db_session: Session, client: TestClient, monkeypatch: pytest.MonkeyPatch,
+def test_terminal_sources_import_once_and_reject_conflicting_api_ids(
+    db_session: Session, client: TestClient,
 ) -> None:
     mapping = {
         "完成": "completed", "生产部署中": "completed", "生产验收中": "completed",
         "研发中": "development",
     }
-    labels = ["完成", "生产部署中", "生产验收中"]
-    if entry == "api_fetch":
-        labels += ["", "研发中", "未完成"]
+    labels = ["完成", "生产部署中", "生产验收中", "", "研发中", "未完成"]
     rows = [
-        {
-            "code": f"#{9400 + number}", "external_id": f"#{9400 + number}",
-            "title": f"终态样本 {number}", "status": label, "stage_raw": label, "stage_id": 700,
-        }
-        for number, label in enumerate(labels)
+        {"code": f"#{9400 + n}", "title": f"终态样本 {n}", "status": label, "stage_id": 700}
+        for n, label in enumerate(labels)
     ]
-    payload = {"rows": rows, "total": len(rows)}
-    if entry == "api_fetch":
-        async def fetch(*args: object, **kwargs: object) -> dict:
-            return payload
-
-        monkeypatch.setattr(playwright_collector, "fetch_json", fetch)
-        result = await playwright_collector.PlaywrightShenbingCollector(Settings())._collect_api(
-            None, "https://tracker.example.test", {
-                "endpoint": "/api/demo/items", "stage_id_mapping": {"700": "completed"},
-            }, {}, mapping, {}, include_completed=True,
-        )
-        assert result is not None and result.pagination_complete
-        items = result.items
-        assert {row["raw_stage"] for row in result.unmapped_items} == {"研发中", "未完成"}
-    elif entry == "xhr":
-        items, unmapped, _ = playwright_collector.extract_items_from_xhr_payload(
-            payload, {"items_path": "rows"}, mapping, {},
-        )
-        assert not unmapped
-    else:
-        items, unmapped = playwright_collector.extract_items_from_dom_rows(rows, mapping, {})
-        assert not unmapped
+    items, unmapped, total = parser.extract_items_from_xhr_payload(
+        {"rows": rows, "total": len(rows)},
+        {"items_path": "rows", "total_path": "total", "stage_id_mapping": {"700": "completed"}},
+        mapping, {},
+    )
+    assert total == 6
+    assert {row["raw_stage"] for row in unmapped} == {"研发中", "未完成"}
 
     _update(db_session, *items)
     queued = _queue(client)
     good = [row for row in queued if not row["needs_manual_stage"]]
     bad = [row for row in queued if row["needs_manual_stage"]]
-    assert len(good) == (4 if entry == "api_fetch" else 3)
+    assert len(good) == 4
     assert all(row["mirror"]["mapped_stage"] == "completed" for row in good)
     assert all(row["mirror"]["is_completed_or_archived"] for row in good)
 
@@ -105,18 +91,15 @@ async def test_terminal_sources_import_once_and_reject_conflicting_api_ids(
             "expected_decisions": {row["id"]: _version(row) for row in selected},
         })
 
-    if entry == "api_fetch":
-        assert {row["mirror"]["raw_stage"] for row in bad} == {"研发中", "未完成"}
-        assert all(row["mirror"]["mapped_stage"] is None for row in bad)
-        rejected = batch(queued)
-        assert rejected.status_code == 409
-        assert {item["external_id"] for item in rejected.json()["detail"]["offending_items"]} == {
-            "#9404", "#9405",
-        }
-        assert not db_session.scalars(select(Requirement)).all()
-        assert {row["id"] for row in _queue(client)} == {row["id"] for row in queued}
-    else:
-        assert not bad
+    assert {row["mirror"]["raw_stage"] for row in bad} == {"研发中", "未完成"}
+    assert all(row["mirror"]["mapped_stage"] is None for row in bad)
+    rejected = batch(queued)
+    assert rejected.status_code == 409
+    assert {item["external_id"] for item in rejected.json()["detail"]["offending_items"]} == {
+        "#9404", "#9405",
+    }
+    assert not db_session.scalars(select(Requirement)).all()
+    assert {row["id"] for row in _queue(client)} == {row["id"] for row in queued}
 
     assert batch(good).status_code == 200
     expected_pending = {row["mirror"]["external_id"] for row in bad}
@@ -263,6 +246,28 @@ def test_batch_import_ignoring_and_unknown_stage_are_atomic(
     _update(db_session, *items)
     assert client.get("/api/v1/merge-queue").json()["pending_total"] == 0
     assert len(client.get("/api/v1/mirror-items?linked_status=ignored").json()) == 1
+
+
+def test_unmapped_item_can_link_without_applying_fields(
+    db_session: Session, client: TestClient,
+) -> None:
+    local = client.post("/api/v1/requirements", json={"title": "本地任务"}).json()
+    _update(db_session, ScrapedRequirement(
+        "#9214", "来源阶段未知", None, stage_raw="未知", version_code="v2",
+    ))
+    new, = _queue(client)
+    assert new["needs_manual_stage"] and "尚未映射" in new["stage_review_reason"]
+    assert _resolve(client, new, "import_as_new").status_code == 409
+    assert _resolve(client, new, "link_existing", target_requirement_id=local["id"],
+                    expected_target_row_version=local["row_version"]).status_code == 200
+    conflict, = _queue(client)
+    assert {row["field"] for row in conflict["diff_json"]} == {
+        "version_code", "needs_manual_stage",
+    }
+    blocked = _resolve(client, conflict, "apply_mirror", selected_fields=["version_code"])
+    assert blocked.status_code == 409
+    detail = client.get(f"/api/v1/requirements/{local['id']}").json()
+    assert detail["version_id"] is None and detail["mirror_summary"]["has_pending_conflict"]
 
 
 @pytest.mark.parametrize(("raw_time", "ambiguous"), [
@@ -659,12 +664,110 @@ def test_business_acceptance_only_suppresses_shared_uat_stage(
         assert [diff["mirror_value"] for diff in row["diff_json"]] == [source_stage]
 
 
+def test_activity_error_leaves_equal_and_compatible_stages_out_of_queue(
+    db_session: Session, client: TestClient,
+) -> None:
+    stages = [(stage, stage) for stage in STAGE_ORDER]
+    stages.append(("uat_test", "uat_acceptance"))
+    sources = [
+        ScrapedRequirement(f"#{9310 + i}", "动态待补", source_stage,
+                           is_completed_or_archived=source_stage == "completed",
+                           activity_sync_error="ACTIVITY_FETCH_FAILED")
+        for i, (source_stage, _) in enumerate(stages)
+    ]
+    db_session.add_all([
+        Requirement(external_id=source.external_id, title=source.title, current_stage=local_stage)
+        for source, (_, local_stage) in zip(sources, stages, strict=True)
+    ])
+    db_session.commit()
+    _update(db_session, *sources)
+    assert _queue(client) == []
+    archived_source = sources[0]
+    req = db_session.scalars(select(Requirement).where(
+        Requirement.external_id == archived_source.external_id,
+    )).one()
+    req.is_archived = True
+    db_session.commit()
+    _update(db_session, archived_source, full=False)
+    review, = _queue(client)
+    assert review["needs_manual_stage"] and "本地已归档" in review["stage_review_reason"]
+
+
+@pytest.mark.parametrize("activity_error", [None, "ACTIVITY_FETCH_FAILED"], ids=["empty", "failed"])
+def test_r12b_archived_return_blocks_batch_before_any_business_changes(
+    db_session: Session, db_engine: Engine, client: TestClient, activity_error: str | None,
+) -> None:
+    archived = ScrapedRequirement("#9901", "归档恢复样本", "development", project_id="p1")
+    normal = replace(archived, external_id="#9902", title="正常前进样本")
+    _update(db_session, archived, normal)
+    for row in _queue(client):
+        assert _resolve(client, row, "import_as_new").status_code == 200
+    _update(db_session, normal)
+    missing, = _queue(client)
+    assert (missing["candidate_type"], missing["mirror"]["external_id"]) == (
+        "missing_from_source", "#9901",
+    )
+    assert _resolve(client, missing, "archive_local").status_code == 200
+    assert _queue(client) == []
+
+    _update(
+        db_session,
+        replace(
+            archived, stage="new", activity_logs=[] if activity_error is None else None,
+            activity_checked=activity_error is None, activity_sync_error=activity_error,
+        ),
+        replace(normal, stage="uat_test"),
+    )
+    rows = _queue(client)
+    restored, regular = sorted(rows, key=lambda row: row["mirror"]["external_id"])
+
+    def snapshot(row: dict) -> tuple[tuple[str, bool, int, int], list[dict]]:
+        response = client.get(f"/api/v1/requirements/{row['requirement_id']}/timeline")
+        assert response.status_code == 200
+        with Session(db_engine) as check:
+            req = check.get(Requirement, row["requirement_id"])
+            assert req is not None
+            state = (req.current_stage, req.is_archived, req.row_version, req.reopen_count)
+        return state, response.json()["events"]
+
+    archived_before, normal_before = snapshot(restored), snapshot(regular)
+    assert archived_before[0] == ("development", True, 2, 0)
+    assert normal_before[0] == ("development", False, 1, 0)
+    failed = client.post("/api/v1/merge-queue/batch-resolve", json={
+        "action": "apply_mirror",
+        "candidate_ids": [regular["id"], restored["id"]],
+        "expected_decisions": {row["id"]: _version(row) for row in rows},
+    })
+    assert failed.status_code == 409, failed.text
+    detail = failed.json()["detail"]
+    assert detail["candidate_ids"] == [restored["id"]]
+    item, = detail["offending_items"]
+    assert item["external_id"] == "#9901"
+    assert restored["needs_manual_stage"]
+    assert restored["stage_review_reason"] == "本地已归档，神兵仍处于活动状态。"
+    assert [row["field"] for row in restored["diff_json"]] == [
+        "current_stage", "needs_manual_stage",
+    ]
+    assert not regular["needs_manual_stage"] and regular["stage_review_reason"] is None
+    assert _queue(client) == rows
+    assert snapshot(restored) == archived_before
+    assert snapshot(regular) == normal_before
+
+    adopted = _resolve(client, regular, "apply_mirror", selected_fields=["current_stage"])
+    assert adopted.status_code == 200, adopted.text
+    assert _queue(client) == [restored]
+    assert snapshot(restored) == archived_before
+    normal_after, events = snapshot(regular)
+    assert normal_after == ("uat_test", False, 2, 0)
+    assert [event["event_type"] for event in events if event not in normal_before[1]] == [
+        "exit", "enter",
+    ]
+
+
 @pytest.mark.parametrize("has_done_date", [False, True])
 def test_historical_done_baseline_and_late_append_only_evidence(
     db_session: Session, client: TestClient, monkeypatch: pytest.MonkeyPatch, has_done_date: bool,
 ) -> None:
-    from app.ai.report_service import build_report_context
-
     monkeypatch.setattr(mirror_merge_service, "utcnow", lambda: STAMP)
     done = datetime(2024, 2, 3, 1, 7, 5, tzinfo=UTC)
     source = ScrapedRequirement(
@@ -696,11 +799,10 @@ def test_historical_done_baseline_and_late_append_only_evidence(
     assert [event.event_type for event in events] == ["baseline_import", "evidence_backfill"]
     assert (events[0].id, events[0].occurred_at, events[0].source_occurred_at) == before
     assert events[1].source_occurred_at.replace(tzinfo=UTC) == done
-    assert db_session.get(Requirement, rid).actual_release_date == done.date()
-    delta = build_report_context(
-        db_session, report_type="daily", period_start=STAMP.date(), period_end=STAMP.date(),
-    )["period_delta"]
-    assert delta["new_requirements_entered"] == delta["reached_completed_count"] == 0
+    assert db_session.get(Requirement, rid).actual_release_date == (
+        done.date() if has_done_date else None
+    )
+    assert {event.event_type for event in events} == {"baseline_import", "evidence_backfill"}
 
 
 def test_atomic_owner_manual_stage_and_checked_mirror_revisions(
@@ -754,33 +856,58 @@ def test_atomic_owner_manual_stage_and_checked_mirror_revisions(
     assert not any(row["field"] == "current_stage" for row in candidate["diff_json"])
 
 
-def test_old_source_transition_records_correction_without_reopen(
+@pytest.mark.parametrize(("case", "event_type"), [
+    ("trusted", "correction"),
+    ("unconfirmed", "reopen"),
+    ("ambiguous", "reopen"),
+    ("future", "reopen"),
+    ("explicit", "correction"),
+])
+def test_backward_merge_uses_only_trustworthy_old_activity_for_automatic_correction(
     db_session: Session, client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    case: str, event_type: str,
 ) -> None:
-    monkeypatch.setattr(mirror_merge_service, "utcnow", lambda: STAMP)
+    local_at = STAMP + timedelta(hours=1)
+    confirmed = local_at + timedelta(minutes=5)
+    monkeypatch.setattr(mirror_merge_service, "utcnow", lambda: confirmed)
     req = Requirement(
-        external_id="#930", title="已推进的任务", current_stage="uat_test",
-        stage_entered_at=STAMP - timedelta(hours=2),
+        external_id="#930", title="已推进的任务", current_stage="development",
+        stage_entered_at=local_at,
     )
     db_session.add(req)
+    db_session.flush()
+    db_session.add(RequirementStageEvent(
+        requirement_id=req.id, to_stage="development", event_type="enter",
+        occurred_at=local_at, observed_at=local_at,
+    ))
     db_session.commit()
+    old = STAMP + timedelta(minutes=25 if case == "future" else -25)
+    activities = [{"to_stage": "new", "occurred_at": old.isoformat()}]
+    if case in ("unconfirmed", "explicit"):
+        activities.append({"to_stage": "development", "occurred_at": STAMP.isoformat()})
+    if case == "ambiguous":
+        previous = old - timedelta(hours=1)
+        activities.append({"to_stage": "new", "occurred_at": previous.isoformat()})
     _update(db_session, ScrapedRequirement(
-        "#930", "来源仍在研发", "development", stage_raw="研发中", activity_logs=[{
-            "to_stage": "development", "occurred_at": "2026-12-10T00:00:00+00:00",
-        }],
+        "#930", "来源退回新建", "new", stage_raw="新建", activity_logs=activities,
+        activity_sync_error=(
+            "ACTIVITY_STAGE_UNCONFIRMED" if case in ("unconfirmed", "explicit") else None
+        ),
     ))
     response = _resolve(
         client, _queue(client)[0], "apply_mirror", selected_fields=["current_stage"],
+        **({"treat_as_correction": True} if case == "explicit" else {}),
     )
     assert response.status_code == 200
     db_session.expire_all()
-    assert req.reopen_count == 0 and req.current_stage == "development"
-    event = db_session.scalar(select(RequirementStageEvent).where(
+    assert req.reopen_count == int(event_type == "reopen") and req.current_stage == "new"
+    first, event = db_session.scalars(select(RequirementStageEvent).where(
         RequirementStageEvent.requirement_id == req.id,
-    ))
-    assert event.event_type == "correction"
-    assert event.occurred_at.replace(tzinfo=UTC) == STAMP
-    assert event.source_occurred_at.date() == date(2026, 12, 10)
+    ).order_by(RequirementStageEvent.id))
+    assert first.event_type == "enter" and first.occurred_at.replace(tzinfo=UTC) == local_at
+    assert event.event_type == event_type
+    assert event.occurred_at.replace(tzinfo=UTC) == confirmed
+    assert event.source_occurred_at.replace(tzinfo=UTC) == old
 
 
 def test_merge_queue_summary_limits_payload_and_flags_historical(
@@ -802,33 +929,12 @@ def test_merge_queue_summary_limits_payload_and_flags_historical(
     }).status_code == 422
 
 
-def test_report_counts_at_most_one_genuine_release_per_requirement_and_period(
-    db_session: Session,
-) -> None:
-    from app.ai.report_service import build_report_context
-
-    req = Requirement(
-        external_id="#9300", title="合成反复发布", current_stage="development",
-        stage_entered_at=STAMP - timedelta(hours=2),
-    )
-    db_session.add(req)
-    db_session.flush()
-    for index, stage in enumerate(("completed", "development", "completed")):
-        stamp = STAMP + timedelta(minutes=index)
-        apply_stage_transition(db_session, req, stage, source="manual", observed_at=stamp)
-        db_session.flush()
-    delta = build_report_context(
-        db_session, report_type="daily", period_start=STAMP.date(), period_end=STAMP.date(),
-    )["period_delta"]
-    assert delta["reached_completed_count"] == 1 and delta["reopen_events_count"] == 1
 
 
 @pytest.mark.parametrize("scenario", ["no-date", "early-date", "new-release", "known-activity"])
 def test_linked_baseline_observation_and_new_release(
     db_session: Session, client: TestClient, monkeypatch: pytest.MonkeyPatch, scenario: str,
 ) -> None:
-    from app.ai.report_service import build_report_context
-
     monkeypatch.setattr(mirror_merge_service, "utcnow", lambda: STAMP)
     earlier = datetime(2024, 2, 3, 1, tzinfo=UTC)
     local = client.post("/api/v1/requirements", json={
@@ -867,10 +973,8 @@ def test_linked_baseline_observation_and_new_release(
         "no-date": None, "early-date": earlier.date(),
         "new-release": STAMP.date(), "known-activity": earlier.date(),
     }[scenario]
-    delta = build_report_context(
-        db_session, report_type="daily", period_start=STAMP.date(), period_end=STAMP.date(),
-    )["period_delta"]
-    assert delta["reached_completed_count"] == int(new_release)
+    assert sum(event.event_type == "enter" and event.to_stage == "completed"
+               for event in req.stage_events) == int(new_release)
     if known_activity:
         _update(db_session, source)
         release_events = [event for event in req.stage_events if event.to_stage == "completed"]
@@ -879,33 +983,47 @@ def test_linked_baseline_observation_and_new_release(
         ]
 
 
-@pytest.mark.parametrize("candidate_type", ["new_item", "field_conflict"])
-def test_batch_refuses_activity_review_and_identifies_candidate(
-    db_session: Session, client: TestClient, candidate_type: str,
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+def test_single_and_batch_accept_business_fields_when_activity_failed(
+    db_session: Session, client: TestClient, existing: bool,
 ) -> None:
-    invalid = ScrapedRequirement(
-        "#9014", "动态待核", "uat_test", activity_sync_error="来源动态解析失败",
+    single = ScrapedRequirement(
+        "#9014", "单条采用", "uat_test", version_code="2026.12.0",
+        activity_sync_error="ACTIVITY_FETCH_FAILED",
     )
-    valid = ScrapedRequirement("#9015", "有效来源", "uat_test")
-    if candidate_type == "field_conflict":
+    bulk = replace(single, external_id="#9015", title="批量采用", stage="development")
+    clean = replace(bulk, external_id="#9016", title="已核动态", activity_sync_error=None)
+    if existing:
         db_session.add_all([
-            Requirement(external_id=item.external_id, title=item.title, current_stage="development")
-            for item in (invalid, valid)
+            Requirement(external_id=item.external_id, title=item.title, current_stage="uat_test")
+            for item in (single, bulk, clean)
         ])
         db_session.commit()
-    _update(db_session, valid, invalid)
-    rows = _queue(client)
-    flagged, = [row for row in rows if row["needs_manual_stage"]]
-    assert flagged["mirror"]["external_id"] == invalid.external_id
-    assert {row["candidate_type"] for row in rows} == {candidate_type}
+    _update(db_session, single, bulk, clean)
+    rows = {row["mirror"]["external_id"]: row for row in _queue(client)}
+    assert all(not row["needs_manual_stage"] for row in rows.values())
+    one = rows.pop(single.external_id)
+    if existing:
+        assert [row["field"] for row in one["diff_json"]] == ["version_code"]
+        assert {row["field"] for row in rows[bulk.external_id]["diff_json"]} == {
+            "version_code", "current_stage",
+        }
+    action = "apply_mirror" if existing else "import_as_new"
+    assert _resolve(client, one, action).status_code == 200
+    assert {row["mirror"]["external_id"] for row in _queue(client)} == set(rows)
     result = client.post("/api/v1/merge-queue/batch-resolve", json={
-        "action": "import_as_new" if candidate_type == "new_item" else "keep_local",
-        "candidate_ids": [row["id"] for row in rows],
-        "expected_decisions": {row["id"]: _version(row) for row in rows},
+        "action": action,
+        "candidate_ids": [row["id"] for row in rows.values()],
+        "expected_decisions": {row["id"]: _version(row) for row in rows.values()},
     })
-    assert result.status_code == 409
-    assert result.json()["detail"]["candidate_ids"] == [flagged["id"]]
-    assert {row["id"] for row in _queue(client)} == {row["id"] for row in rows}
+    assert result.status_code == 200, result.text
+    assert result.json()["resolved_count"] == 2
+    assert _queue(client) == []
+    db_session.expire_all()
+    assert {
+        (req.external_id, req.current_stage, req.version.code)
+        for req in db_session.scalars(select(Requirement))
+    } == {(item.external_id, item.stage, item.version_code) for item in (single, bulk, clean)}
 
 
 @pytest.mark.parametrize(("estimation", "tier"), [
@@ -926,7 +1044,7 @@ def test_map_estimation_to_difficulty(estimation, tier) -> None:
 def test_collect_and_import_estimation(
     db_session: Session, client: TestClient, estimate, tier, weight,
 ) -> None:
-    items, unmapped, _ = playwright_collector.extract_items_from_xhr_payload(
+    items, unmapped, _ = parser.extract_items_from_xhr_payload(
         [{"code": "#8100", "title": "来源估算", "status": "new", "estimation": estimate}],
         {}, {}, {},
     )
@@ -1073,7 +1191,7 @@ def test_batch_apply_rejects_invalid_decision_atomically(
     )
     invalid = ScrapedRequirement("#8302", "阻断整批的需求", "uat_test", project_id="p1")
     if case == "manual_review":
-        invalid.activity_sync_error = "动态补采失败"
+        invalid.is_completed_or_archived = True
     if case == "invalid_dates":
         invalid.planned_start_date = date(2026, 12, 20)
     db_session.add_all([
@@ -1112,17 +1230,130 @@ def test_batch_apply_rejects_invalid_decision_atomically(
         assert db_session.scalar(select(func.count()).select_from(model)) == 0
 
 
+def test_r12a_startup_reconciles_rc1_dynamic_conflicts_and_kept_decisions(
+    db_engine: Engine, db_session: Session,
+) -> None:
+    # Frozen rc1 signatures for this fixture (no estimation or source owner).
+    legacy_clean = "00ccbe52caccb78d80b76760a56758b43f7aa492fcef09669bc78284cbc56819"
+    legacy_failed = "ec76bb17349cf996febf9bfda5dd5cabcb2bb6d9882449c82d806a3a4b7f1f15"
+    obsolete = "0dbd0d936e4731d8a2636215152c80d301a78662973b8523c2a7c06c57e13e1c"
+    legacy_pure = "43dce82db3cfa4c780b42ebdfdcccb1f718ba8332fff9862fcc6fca52a515141"
+    rows = [
+        ("#8501", "pending", legacy_pure, None, True),
+        ("#8502", "pending", legacy_failed, "v2", True),
+        ("#8503", "kept_local", legacy_clean, "v2", False),
+        ("#8504", "kept_local", legacy_failed, "v2", True),
+        ("#8505", "kept_local", obsolete, "v2", True),
+    ]
+    sources = [
+        ScrapedRequirement(
+            number, "模拟 rc1 历史需求", "new", stage_raw="新建", version_code=version,
+            activity_sync_error="ACTIVITY_FETCH_FAILED" if failed else None,
+        )
+        for number, _, _, version, failed in rows
+    ]
+    manager, token = seed_session(db_engine)
+    upsert_mirror_ledger(db_session, sources, sync_run_id=None, synced_at=STAMP)
+    mirrors = {row.external_id: row for row in db_session.scalars(select(ShenbingMirrorItem))}
+    before = {}
+    old_review = {
+        "field": "needs_manual_stage", "label": "来源阶段待核对",
+        "local_value": "new", "mirror_value": "new", "raw_mirror_value": "新建",
+        "activity_time_note": "请核对来源原始阶段及完成或归档标记。",
+        "local_schedule_override": False,
+    }
+    for number, status, sig, *_ in rows:
+        req = Requirement(
+            external_id=number, title="本地历史行", current_stage="new",
+            shenbing_mirror=mirrors[number], stage_entered_at=STAMP, row_version=7, reopen_count=1,
+        )
+        db_session.add(req)
+        db_session.flush()
+        event = RequirementStageEvent(
+            requirement_id=req.id, from_stage="development", to_stage="new", event_type="reopen",
+            source="manual", occurred_at=STAMP, observed_at=STAMP,
+        )
+        db_session.add(event)
+        diff = mirror_merge_service.build_diff(db_session, req, mirrors[number])
+        if status == "pending" or sig != legacy_clean:
+            diff.append(old_review)
+        kept = status == "kept_local"
+        candidate = SyncMergeCandidate(
+            mirror=mirrors[number], requirement=req, candidate_type="field_conflict",
+            status=status, mirror_signature=sig, suppressed_signature=sig if kept else None,
+            diff_json=diff, resolved_note="历史维持备注" if kept else "",
+            resolved_at=STAMP if kept else None, resolved_by_account_id=manager if kept else None,
+        )
+        db_session.add(candidate)
+        db_session.flush()
+        before[number] = (req.id, event.id, candidate.id, decision_token(candidate))
+    db_session.commit()
+
+    first_queue = None
+    for _ in range(2):
+        with TestClient(
+            create_app(db_engine), base_url=ORIGIN, headers={"Origin": ORIGIN},
+            cookies={SESSION_COOKIE: token},
+        ) as client:
+            queue = client.get("/api/v1/merge-queue").json()
+            assert queue["pending_total"] == queue["pending_conflict"] == 2
+            pending = {row["mirror"]["external_id"]: row for row in queue["items"]}
+            assert set(pending) == {"#8502", "#8505"}
+            assert all([diff["field"] for diff in row["diff_json"]] == ["version_code"]
+                       for row in pending.values())
+            archived = {
+                row["mirror"]["external_id"]: row
+                for row in client.get("/api/v1/merge-queue?status=all").json()["items"]
+            }
+            assert archived["#8501"]["status"] == "archived" and not archived["#8501"]["diff_json"]
+            for number, (req_id, event_id, candidate_id, _) in before.items():
+                timeline = client.get(f"/api/v1/requirements/{req_id}/timeline").json()
+                req = timeline["requirement"]
+                assert (req["row_version"], req["reopen_count"]) == (7, 1)
+                assert req["current_stage"] == "new"
+                assert req["version_id"] is None
+                assert req["mirror_summary"]["has_pending_conflict"] == (number in pending)
+                event, = timeline["events"]
+                assert (event["id"], event["event_type"]) == (event_id, "reopen")
+                assert (event["from_stage"], event["to_stage"]) == ("development", "new")
+                assert datetime.fromisoformat(event["occurred_at"]) == STAMP
+                assert archived[number]["id"] == candidate_id
+            with Session(db_engine) as check:
+                for number in ("#8503", "#8504"):
+                    kept = check.get(SyncMergeCandidate, before[number][2])
+                    assert kept.status == "kept_local"
+                    assert kept.suppressed_signature == kept.mirror_signature
+                    assert kept.suppressed_signature not in (legacy_clean, legacy_failed)
+                    assert kept.resolved_note == "历史维持备注"
+                    assert kept.resolved_by_account_id == manager
+                    assert kept.resolved_at.replace(tzinfo=UTC) == STAMP
+            if first_queue is None:
+                first_queue = queue
+                continue
+            assert queue == first_queue
+            row = pending["#8502"]
+            stale = {**row, "decision_token": before["#8502"][3]}
+            assert _resolve(client, stale, "apply_mirror").status_code == 409
+            assert _resolve(client, row, "keep_local").status_code == 200
+            for error in (None, "ACTIVITY_FETCH_FAILED", None):
+                _update(db_session, *(
+                    replace(item, activity_sync_error=error, activity_checked=not error)
+                    for item in sources[1:4]
+                ), full=False)
+                assert [row["mirror"]["external_id"] for row in _queue(client)] == ["#8505"]
+            _update(db_session, replace(sources[2], version_code="v3"), full=False)
+            assert {row["mirror"]["external_id"] for row in _queue(client)} == {"#8503", "#8505"}
+
+
 @pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
 def test_startup_refreshes_legacy_queue_before_serving_decisions(
     db_engine: Engine, db_session: Session, monkeypatch: pytest.MonkeyPatch, batch: bool,
 ) -> None:
     app = create_app(db_engine)
 
-    def test_db() -> Iterator[Session]:
-        with Session(db_engine, autoflush=False, expire_on_commit=False) as session:
-            yield session
-
-    app.dependency_overrides[get_db] = test_db
+    _, token = seed_session(db_engine)
+    headers = {"Origin": ORIGIN}
+    cookies = {SESSION_COOKIE: token}
     sources = [
         ScrapedRequirement("#8411", "阶段和难度", "uat_test", estimation="3"),
         ScrapedRequirement("#8422", "待导入", "new", estimation="2"),
@@ -1144,14 +1375,14 @@ def test_startup_refreshes_legacy_queue_before_serving_decisions(
     with monkeypatch.context() as legacy:
         legacy.setattr(mirror_merge_service, "map_estimation_to_difficulty", lambda _: None)
         _update(db_session, *sources)
-        with TestClient(app) as client:
+        with TestClient(app, base_url=ORIGIN, headers=headers, cookies=cookies) as client:
             old = by_number(client)
             assert {field["field"] for field in old["#8411"]["diff_json"]} == {"current_stage"}
             assert old["#8422"]["candidate_type"] == "new_item"
             assert "#8433" not in old
             assert _resolve(client, old["#8444"], "keep_local").status_code == 200
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url=ORIGIN, headers=headers, cookies=cookies) as client:
         refreshed = by_number(client)
         assert set(refreshed) == {"#8411", "#8422", "#8433"}
         assert {field["field"] for field in refreshed["#8411"]["diff_json"]} == {
@@ -1165,7 +1396,7 @@ def test_startup_refreshes_legacy_queue_before_serving_decisions(
         req = client.get(req_url).json()
         assert (req["current_stage"], req["difficulty"]) == ("development", None)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url=ORIGIN, headers=headers, cookies=cookies) as client:
         assert by_number(client) == refreshed
 
         def apply(row: dict):

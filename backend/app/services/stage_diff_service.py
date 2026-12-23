@@ -8,8 +8,6 @@ from typing import Literal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.collector.base import ScrapedRequirement
-from app.collector.identity import resolve_or_create_user
 from app.core.constants import (
     DIFFICULTY_WEIGHTS,
     STAGE_INDEX,
@@ -20,6 +18,8 @@ from app.core.redaction import sanitize_url
 from app.core.time_utils import business_today, ensure_utc, utcnow
 from app.core.version_utils import classify_version_code
 from app.models import Requirement, RequirementStageEvent, Version
+from app.shenbing.identity import resolve_or_create_user
+from app.shenbing.records import ScrapedRequirement
 
 TransitionKind = Literal["noop", "forward", "reopen"]
 
@@ -246,7 +246,7 @@ def sync_scraped_requirements(
     items: Sequence[ScrapedRequirement],
     *,
     synced_at: datetime | None = None,
-    event_source: str = "mcp_diff",
+    event_source: str = "shenbing_diff",
     data_confidence: DataConfidence = "observed_diff",
     initial_histories_by_ext_id: dict[
         str, list[tuple[str | None, str, str, datetime, str]]
