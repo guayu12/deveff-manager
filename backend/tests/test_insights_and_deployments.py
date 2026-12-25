@@ -212,9 +212,12 @@ def test_throughput_and_predictability(db_session: Session) -> None:
     r3 = add_req(db_session, "T3", version, difficulty="S")
     for req, day in ((r1, 10), (r2, 11), (r3, 12)):
         add_event(db_session, req, "enter", None, "new", bj(3, day))
+    r1.actual_test_at = bj(3, 16, 10)
     add_event(db_session, r1, "enter", "development", "uat_test", bj(3, 16, 10))
     add_event(db_session, r1, "enter", "uat_acceptance", "completed", bj(3, 17, 9))
+    r2.actual_test_at = bj(3, 18, 10)
     add_event(db_session, r2, "enter", "development", "uat_test", bj(3, 18, 10))
+    r3.actual_test_at = bj(3, 17)
     add_event(db_session, r3, "enter", "development", "uat_test", bj(3, 17))
     t4 = add_req(db_session, "T4", version)
     add_event(db_session, t4, "baseline_import", None, "completed", bj(3, 12))

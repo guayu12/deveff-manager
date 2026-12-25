@@ -8,8 +8,8 @@ import { DIFFICULTY_LABELS, TAG_CODES, TAG_LABELS, formatPercent, issueNumber } 
 import { Section, SubTitle } from './InsightsUi';
 
 const empty = '样本不足 / 暂无数据';
-const control = 'rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs hover:border-slate-500 disabled:opacity-50';
-const panel = 'min-w-0 space-y-2 rounded-lg border border-slate-200 p-3 text-xs leading-5 text-slate-600 wrap-anywhere';
+const control = 'rounded-md border border-control bg-white px-3 py-1.5 text-xs hover:border-slate-500 disabled:opacity-50';
+const panel = 'min-w-0 space-y-2 rounded-lg border border-edge p-3 text-xs leading-5 text-ink-muted wrap-anywhere';
 
 function Dimensions({ profile }: { profile: DeveloperCalibrationProfile }) {
   const { complexity_delivery: d, quality_rework: q, predictability: p, collaboration: c } = profile;
@@ -49,11 +49,11 @@ function Dimensions({ profile }: { profile: DeveloperCalibrationProfile }) {
       </article>
       <article className={panel}>
         <SubTitle>交付节奏与可预测性</SubTitle>
-        <p>按历史首次进入计算按时率 · 提测计划变更 {p.plan_changed_count} 项</p>
+        <p>提测按已记录的首次实际提测统计（北京时间） · 提测计划变更 {p.plan_changed_count} 项</p>
         {comparisons.map(([name, stat]) => (
           <div key={name} className="flex flex-wrap justify-between gap-1 border-t border-slate-100 pt-1">
             <span>{name}</span>
-            <span>{formatPercent(stat.on_time_rate, empty)} · 按时 {stat.on_time_count} / 有效 {stat.sample_count} · 缺日期 {stat.missing_date_count}</span>
+            <span>{formatPercent(stat.on_time_rate, empty)} · 总体 {stat.population_count} · 按时 {stat.on_time_count} / 有效 {stat.sample_count} · 缺日期 {stat.missing_date_count}</span>
           </div>
         ))}
       </article>
@@ -122,7 +122,7 @@ export function CalibrationSection({ filters }: { filters: FilterState }) {
         <p>仅供管理者开展 1-on-1 校准。</p>
       </div>
       {!valid ? <p role="status">请先选择有效周期</p> : query.isError ? (
-        <p role="alert" className="text-xs text-rose-700">校准底稿加载失败 <button className={control} onClick={() => query.refetch()}>重试</button></p>
+        <p role="alert" className="text-xs text-risk-ink">校准底稿加载失败 <button className={control} onClick={() => query.refetch()}>重试</button></p>
       ) : query.isPending ? <p role="status" className="text-xs">正在读取校准底稿…</p> : profile ? (
         <>
           <div className="flex flex-wrap items-center gap-2 text-xs">

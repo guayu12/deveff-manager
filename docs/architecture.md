@@ -25,4 +25,4 @@ React 预构建前端、FastAPI API 和 SQLite 由单个服务进程提供。生
 
 ## 存储与备份
 
-`20261218_0001` 是唯一初始迁移。SQLAlchemy 使用通用列类型。SQLite 默认 WAL、外键开启、忙等待 5 秒。事件的父表外键限制删除，ORM 拒绝更新或删除事件。匿名表只存提交日期。在线备份使用 SQLite Online Backup API；恢复步骤见[运行与恢复](linux-runtime.md)。
+`20261218_0001` 为初始迁移，`20261224_0002` 新增可空的首次实际提测时间。SQLAlchemy 使用通用列类型。SQLite 默认 WAL、外键开启、忙等待 5 秒。事件的父表外键限制删除，ORM 拒绝更新或删除事件。匿名表只存提交日期。在线备份使用 SQLite Online Backup API。[存量升级与恢复](linux-runtime.md)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,6 +15,7 @@ from app.models import (
     UserIdentity,
     Version,
 )
+from app.services import workload_service
 from app.services.quality_service import evaluate_stall_status
 from app.services.workload_service import evaluate_overload
 
@@ -169,6 +171,8 @@ def test_schedule_tracks_capacity_until_uat_and_ends_at_test_or_freeze(
     assert bars["DEMO-DEV"]["release_date"] == "2026-12-29"
     assert bars["DEMO-FREEZE"]["end_date"] == "2026-12-19"
     assert bars["DEMO-FREEZE"]["is_date_inherited"]
+    assert bars["DEMO-FREEZE"]["test_schedule"]["planned_date"] is None
+    assert bars["DEMO-FREEZE"]["test_schedule"]["segment_start"] is None
     assert row["released_to_uat_count"] == 2
     assert {item["reason"] for item in row["unscheduled_items"]} == {
         "缺少计划提测日期", "排期异常（计划提测早于开始日期）",
@@ -344,6 +348,40 @@ def test_workday_stall_excludes_weekends_and_external_blocker_pauses() -> None:
     assert reason_overdue is not None and "复查日" in reason_overdue
 
 
+def test_overdue_development_does_not_increment_workday_stall_counts(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Sunday 22:00 to Monday 00:01 in Beijing, with a Friday test commitment.
+    now = datetime(2026, 12, 20, 16, 1, tzinfo=UTC)
+    monkeypatch.setattr(workload_service, "utcnow", lambda: now)
+    owner = UserIdentity(employee_id="R15-STALL", name="合成开发", shenbing_account="r15-stall")
+    version = Version(code="1.57.0", name="合成版本", status="active")
+    db_session.add_all([owner, version])
+    db_session.flush()
+    req = Requirement(
+        external_id="R15-STALL", title="周日回到研发", current_stage="development",
+        owner_id=owner.id, version_id=version.id,
+        planned_test_date=date(2026, 12, 18),
+        stage_entered_at=datetime(2026, 12, 20, 14, tzinfo=UTC),
+        reopen_count=1,
+    )
+    db_session.add(req)
+    db_session.commit()
+
+    for blocked in (False, True):
+        req.is_blocked = blocked
+        db_session.commit()
+        assert evaluate_stall_status(req, now=now) == (False, None, 0.0)
+        workload = client.get("/api/v1/workbench/workload", params={"alerts_only": True}).json()
+        card, = workload["developers"]
+        item, = card["active_requirements"]
+        assert item["test_schedule"]["status"] == "overdue"
+        assert item["test_schedule"]["days"] == 3
+        assert not item["is_stalled"]
+        assert card["stalled_count"] == workload["stalled_requirement_count"] == 0
+        summary = client.get("/api/v1/workbench/summary").json()
+        version_card, = summary["unreleased_versions"]
+        assert version_card["stalled_count"] == summary["overall_stalled_count"] == 0
 
 
 def test_end_to_end_workbench_anti_gaming_optimistic_lock_and_uat_lifecycle(

@@ -1,5 +1,39 @@
 @import "tailwindcss";
 
+@theme {
+  --color-canvas: #F4F6F8;
+  --color-ink: #192F42;
+  --color-ink-muted: #526477;
+  --color-edge: #D8E1E8;
+  --color-control: #728396;
+  --color-action: #295F90;
+  --color-action-hover: #214F7B;
+  --color-action-pressed: #193F62;
+  --color-info-ink: #214F7B;
+  --color-info-bg: #EAF2FA;
+  --color-warn-ink: #804809;
+  --color-warn-bg: #FFF3DA;
+  --color-warn-mark: #A46211;
+  --color-risk-ink: #923737;
+  --color-risk-bg: #FCECE9;
+  --color-risk-mark: #B14A46;
+  --color-late-ink: #874747;
+  --color-late-bg: #F9EEEE;
+  --color-late-mark: #A25D59;
+  --color-success-ink: #1C644B;
+  --color-success-bg: #E4F3EC;
+  --color-success-mark: #337C5C;
+  --color-conflict-ink: #604487;
+  --color-conflict-bg: #F2EDFA;
+  --color-conflict-mark: #75539B;
+  --color-blocked-ink: #4B5362;
+  --color-blocked-bg: #EDF0F4;
+  --color-blocked-mark: #646F80;
+  --color-plan-ink: #42566D;
+  --color-plan-bg: #E4EAF0;
+  --color-plan-mark: #63798E;
+}
+
 @layer base {
   :root {
     color-scheme: light;
@@ -9,8 +43,8 @@
 
   body {
     margin: 0;
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
   }
 }
 
@@ -52,5 +86,182 @@ dialog::backdrop {
   content: "";
   position: absolute;
   inset: auto 0 0;
-  border-block-end: 2.5px solid #0f172a;
+  border-block-end: 2.5px solid var(--color-action);
+}
+
+@utility state-neutral {
+  background: var(--color-canvas);
+  color: var(--color-ink-muted);
+}
+@utility state-info {
+  background: var(--color-info-bg);
+  color: var(--color-info-ink);
+}
+@utility state-warn {
+  background: var(--color-warn-bg);
+  color: var(--color-warn-ink);
+}
+@utility state-risk {
+  background: var(--color-risk-bg);
+  color: var(--color-risk-ink);
+}
+@utility state-late {
+  background: var(--color-late-bg);
+  color: var(--color-late-ink);
+}
+@utility state-success {
+  background: var(--color-success-bg);
+  color: var(--color-success-ink);
+}
+@utility state-blocked {
+  background: var(--color-blocked-bg);
+  color: var(--color-blocked-ink);
+}
+
+@layer base {
+  :where(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+    border-color: var(--color-control);
+  }
+
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-action-hover);
+    outline-offset: 2px;
+  }
+}
+
+.gantt-lane {
+  display: grid;
+  grid-template-columns: 238px minmax(0, 1fr);
+}
+.gantt-totals {
+  display: none;
+}
+.gantt-totals-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.65rem;
+  margin-top: 0.2rem;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+}
+.gantt-segment {
+  position: absolute;
+  top: 50%;
+  display: flex;
+  height: 23px;
+  align-items: center;
+  justify-content: center;
+  transform: translateY(-50%);
+  border: 1px solid;
+  border-radius: 3px;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 600;
+}
+.gantt-segment:focus-visible, .gantt-point:focus-visible {
+  z-index: 9;
+}
+.gantt-caption {
+  max-width: 100%;
+  overflow: hidden;
+  padding-inline: 4px;
+  text-overflow: ellipsis;
+}
+.gantt-plan { background: var(--color-plan-bg); color: var(--color-plan-ink); border-color: var(--color-plan-mark); }
+.gantt-overdue {
+  background: var(--color-risk-bg);
+  color: var(--color-risk-ink);
+  border-color: var(--color-risk-mark);
+  border-bottom-width: 3px;
+}
+.gantt-late {
+  background: repeating-linear-gradient(125deg, var(--color-late-bg) 0 7px, #BF8986 7px 8px);
+  color: var(--color-late-ink);
+  border-color: var(--color-late-mark);
+}
+.gantt-late .gantt-caption {
+  background: var(--color-late-bg);
+}
+.gantt-early {
+  border: 0;
+  color: var(--color-success-ink);
+}
+.gantt-early::before {
+  position: absolute;
+  inset: 50% 0 auto;
+  border-top: 2px dashed var(--color-success-mark);
+  content: "";
+}
+.gantt-early .gantt-caption {
+  position: relative;
+  background: white;
+}
+.gantt-due {
+  z-index: 2;
+  background: var(--color-warn-bg);
+  color: var(--color-warn-ink);
+  border-color: var(--color-warn-mark);
+}
+.gantt-conflict {
+  box-shadow: inset 0 0 0 2px var(--color-conflict-mark);
+}
+.gantt-point {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  display: grid;
+  width: 16px;
+  height: 31px;
+  transform: translate(-50%, -50%);
+  place-items: center;
+}
+.gantt-point::before {
+  width: 2px;
+  height: 100%;
+  background: var(--color-ink-muted);
+  box-shadow: 1px 0 white, -1px 0 white;
+  content: "";
+}
+.gantt-point-actual {
+  z-index: 4;
+  height: 16px;
+}
+.gantt-point-actual::before {
+  width: 9px;
+  height: 9px;
+  transform: rotate(45deg);
+  background: var(--color-ink);
+  box-shadow: 0 0 0 1.5px white;
+}
+@media (max-width: 600px) {
+  .gantt-lane { grid-template-columns: 174px minmax(0, 1fr); }
+}
+@media (min-width: 1100px) {
+  .gantt-lane { grid-template-columns: 252px minmax(0, 1fr) 123px; }
+  .gantt-totals-inline { display: none; }
+  .gantt-totals {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.15rem;
+    border-left: 1px solid var(--color-edge);
+    padding: 0.35rem 0.6rem;
+    color: var(--color-ink-muted);
+    font-size: 11px;
+  }
+}
+
+.stage-badge { background: var(--stage-bg); color: var(--stage-ink); }
+.stage-badge svg { color: var(--stage-mark); }
+.stage-badge[data-stage="new"] { --stage-ink: #465869; --stage-bg: #EFF2F5; --stage-mark: #657788; }
+.stage-badge[data-stage="tech_review"] { --stage-ink: #465782; --stage-bg: #EEF1FA; --stage-mark: #61709B; }
+.stage-badge[data-stage="development"] { --stage-ink: #20577E; --stage-bg: #E7F1FA; --stage-mark: #39759E; }
+.stage-badge[data-stage="uat_test"] { --stage-ink: #195E68; --stage-bg: #E4F2F3; --stage-mark: #347982; }
+.stage-badge[data-stage="uat_acceptance"] { --stage-ink: #245E50; --stage-bg: #E6F2ED; --stage-mark: #3F7867; }
+.stage-badge[data-stage="completed"] { --stage-ink: #41574D; --stage-bg: #EDF2EE; --stage-mark: #5C776B; }
+
+button.bg-action:disabled {
+  background: var(--color-canvas);
+  color: var(--color-ink-muted);
+  opacity: 1;
 }

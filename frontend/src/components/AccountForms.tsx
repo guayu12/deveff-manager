@@ -4,10 +4,10 @@ import { Eye, EyeOff } from 'lucide-react';
 import { api } from '../api/client';
 import type { Account, AccountRole, SessionAccount } from '../api/types';
 
-const field = 'w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm';
-const primary = 'rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50';
-const secondary = 'rounded-md border border-slate-300 bg-white px-3 py-2 text-sm';
-const panel = 'space-y-4 rounded-xl border border-slate-200 bg-white p-5';
+const field = 'w-full rounded-md border border-control bg-white px-3 py-2 text-sm';
+const primary = 'rounded-md bg-action hover:bg-action-hover active:bg-action-pressed px-3 py-2 text-sm font-medium text-white disabled:opacity-50';
+const secondary = 'rounded-md border border-control bg-white px-3 py-2 text-sm';
+const panel = 'space-y-4 rounded-xl border border-edge bg-white p-5';
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请重试';
@@ -36,7 +36,7 @@ function PasswordInput({ label, value, onChange, current = false, optional = fal
           }} />
       </label>
       <div className="relative">
-        <button type="button" className="absolute -top-9 right-1 rounded p-2 text-slate-600 disabled:opacity-40"
+        <button type="button" className="absolute -top-9 right-1 rounded p-2 text-ink-muted disabled:opacity-40"
           aria-label={`${reveal ? '隐藏' : '显示'}${label}`} disabled={!value}
           onClick={() => setVisible(!visible)}>
           <Icon size={16} aria-hidden />
@@ -68,11 +68,11 @@ export function LoginForm({ login }: {
   }
 
   return (
-    <main className="grid min-h-screen place-items-center bg-slate-50 p-4 text-slate-900">
+    <main className="grid min-h-screen place-items-center bg-slate-50 p-4 text-ink">
       <form aria-label="工作台登录" className={panel + ' w-full max-w-sm'} onSubmit={submit}>
         <div>
           <h1 className="text-xl font-semibold">DevEff Manager</h1>
-          <p className="mt-1 text-sm text-slate-600">登录研发工作台</p>
+          <p className="mt-1 text-sm text-ink-muted">登录研发工作台</p>
         </div>
         <label className="block space-y-1 text-sm">
           <span>用户名</span>
@@ -80,7 +80,7 @@ export function LoginForm({ login }: {
             value={username} onChange={event => setUsername(event.target.value)} />
         </label>
         <PasswordInput label="密码" value={password} onChange={setPassword} current />
-        {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+        {error && <p role="alert" className="text-sm text-risk-ink">{error}</p>}
         <button className={primary + ' w-full'} disabled={pending}>{pending ? '登录中…' : '登录'}</button>
       </form>
     </main>
@@ -116,8 +116,8 @@ export function ChangePasswordForm({ changePassword, onCancel }: {
       <h1 className="text-lg font-semibold">修改本人密码</h1>
       <PasswordInput label="当前密码" current value={current} onChange={setCurrent} />
       <PasswordInput label="新密码" value={password} onChange={setPassword} />
-      <p className="text-xs text-slate-600">新密码至少 8 个字符。保存后请重新登录。</p>
-      {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+      <p className="text-xs text-ink-muted">新密码至少 8 个字符。保存后请重新登录。</p>
+      {error && <p role="alert" className="text-sm text-risk-ink">{error}</p>}
       <div className="flex gap-2">
         <button className={primary} disabled={pending}>保存密码</button>
         <button type="button" className={secondary} onClick={onCancel} disabled={pending}>取消</button>
@@ -189,7 +189,7 @@ function AccountEditor({ account, onSaved, onCancel }: {
       )}
       <PasswordInput label={account ? '重设密码（选填）' : '初始密码'} value={password}
         onChange={setPassword} optional={Boolean(account)} />
-      {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+      {error && <p role="alert" className="text-sm text-risk-ink">{error}</p>}
       <div className="flex gap-2">
         <button className={primary} disabled={pending}>保存账号</button>
         <button type="button" className={secondary} disabled={pending} onClick={onCancel}>取消</button>
@@ -224,7 +224,7 @@ export function AccountsPage({ viewer, onViewerChanged }: {
       {accounts.isPending && <p role="status">正在加载账号…</p>}
       {accounts.isError && <p role="alert">无法读取账号列表。</p>}
       {accounts.data && (
-        <div className="overflow-auto rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-auto rounded-xl border border-edge bg-white">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-100">
               <tr>{['用户名', '角色', '状态', '操作'].map(label => <th key={label} className="p-3">{label}</th>)}</tr>

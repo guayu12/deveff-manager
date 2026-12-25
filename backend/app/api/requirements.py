@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.constants import (
+    DEV_CAPACITY_RELEASED_STAGES,
     DIFFICULTY_WEIGHTS,
     DefectSeverity,
     DefectStageFound,
@@ -21,7 +22,7 @@ from app.core.constants import (
 )
 from app.core.database import get_db
 from app.core.security import get_current_account, get_manager_write_db
-from app.core.time_utils import ensure_utc, utcnow
+from app.core.time_utils import business_today, ensure_utc, utcnow
 from app.models import (
     Account,
     Defect,
@@ -70,8 +71,10 @@ from app.services.stage_diff_service import (
     InvalidStageTimeline,
     apply_stage_transition,
     describe_plan_date_order_issue,
+    read_uat_returns,
     validate_plan_dates,
 )
+from app.services.test_schedule_service import effective_test_date, evaluate_test_schedule
 from app.services.uat_support_service import to_uat_support_response
 
 router = APIRouter(prefix="/requirements", tags=["requirements"])
@@ -116,6 +119,16 @@ def _to_requirement_detail(
     req: Requirement, db: Session, *, manager: bool = True,
 ) -> RequirementDetailResponse:
     now = utcnow()
+    returned_from_uat = (
+        req.current_stage not in DEV_CAPACITY_RELEASED_STAGES
+        and req.id in read_uat_returns(db, [req.id])
+    )
+    timing = evaluate_test_schedule(
+        req, today=business_today(now), returned_from_uat=returned_from_uat,
+    )
+    initial_test = effective_test_date(
+        req.initial_planned_start_date, req.initial_planned_test_date,
+    )
     stalled, stall_reason, dwell_wd = evaluate_stall_status(req, now=now)
     mirror = req.shenbing_mirror if manager else None
     summary = None
@@ -159,6 +172,10 @@ def _to_requirement_detail(
         cross_tester_name=req.cross_tester.name if req.cross_tester else None,
         planned_start_date=req.planned_start_date,
         planned_test_date=req.planned_test_date,
+        test_schedule=timing,
+        actual_test_at=req.actual_test_at,
+        initial_test_delta_days=(timing.actual_date - initial_test).days
+        if timing.actual_date and initial_test and initial_test != timing.planned_date else None,
         planned_release_date=req.version_planned_release_date,
         rework_tag_counts=req.rework_tag_counts,
         rework_tag_records=[ReworkTagRecord.model_validate(row) for row in req.rework_tags_json],
@@ -344,6 +361,9 @@ def patch_requirement(
             ),
         )
 
+    if payload.actual_test_at is not None and payload.actual_test_at > utcnow():
+        raise HTTPException(422, "实际提测时间不能晚于当前时间。")
+
     if payload.actor_id is not None and db.get(UserIdentity, payload.actor_id) is None:
         raise HTTPException(status_code=400, detail=f"Actor {payload.actor_id} not found")
 
@@ -423,6 +443,8 @@ def patch_requirement(
         req.local_schedule_override = True
     if "actual_release_date" in fields_set:
         req.actual_release_date = payload.actual_release_date
+    if "actual_test_at" in fields_set:
+        req.actual_test_at = payload.actual_test_at
 
     # External blocker governance
     if "is_blocked" in fields_set and payload.is_blocked is not None:
@@ -454,6 +476,7 @@ def patch_requirement(
                 data_confidence="confirmed",
                 actor_id=payload.actor_id,
                 note=payload.note or "工作台人工状态修订",
+                record_actual_test="actual_test_at" not in fields_set,
             )
         except InvalidStageTimeline as exc:
             raise HTTPException(409, str(exc)) from exc

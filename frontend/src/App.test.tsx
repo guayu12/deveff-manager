@@ -2,9 +2,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
+import { RequirementDrawer } from './components/RequirementDrawer';
 import { WorkbenchPage } from './pages/WorkbenchPage';
 import { api } from './api/client';
-import type { Account, RequirementDetailResponse, ReworkTagRecord, SessionAccount } from './api/types';
+import type { Account, RequirementDetailResponse, ReworkTagRecord, SessionAccount, StageName } from './api/types';
 
 function renderWorkspace() {
   return render(<App />);
@@ -24,6 +25,8 @@ function buildMockFetch(overrides?: {
   collaborationOnlyOnStage?: boolean;
   concurrentEdit?: () => boolean;
   getTags?: () => { records: ReworkTagRecord[]; rowVersion: number };
+  requirementStage?: StageName;
+  actualTestAt?: string;
 }) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input.toString();
@@ -290,7 +293,6 @@ function buildMockFetch(overrides?: {
               code: 'v2.14.0',
               name: 'v2.14 支付对账封板',
               status: 'frozen',
-              color_key: 'sky',
               planned_freeze_date: '2026-12-18',
               planned_release_date: '2026-12-21',
             },
@@ -305,6 +307,8 @@ function buildMockFetch(overrides?: {
                 shenbing_account: 'demo-dev-04',
               },
               spanning_version_count: 2,
+              scheduled_count: 1,
+              first_tests: [],
               released_to_uat_count: 2,
               has_parallel_version_conflict: true,
               conflict_pairs: ['v2.14.0 × v2.15.0'],
@@ -315,8 +319,7 @@ function buildMockFetch(overrides?: {
                   title: '银联通道日终对账异步补单机制',
                   version_id: 1,
                   version_code: 'v2.14.0',
-                  color_key: 'sky',
-                  current_stage: 'development',
+                      current_stage: 'development',
                   difficulty: 'XL',
                   xl_split_warning: true,
                   is_stalled: true,
@@ -378,6 +381,7 @@ function buildMockFetch(overrides?: {
             planned_release_date: '2026-12-20',
             initial_planned_start_date: '2026-12-14',
             initial_planned_test_date: '2026-12-17',
+            actual_test_at: overrides?.actualTestAt ?? null,
 
             actual_release_date: null,
             local_schedule_override: false,
@@ -441,7 +445,7 @@ function buildMockFetch(overrides?: {
             summary: '未评估难度需求',
             version_id: 1,
             version_code: 'v2.14.0',
-            current_stage: 'development',
+            current_stage: overrides?.requirementStage ?? 'development',
             stage_entered_at: '2026-12-15T00:00:00Z',
             stage_dwell_hours: 12.0,
             stage_dwell_workdays: 1.0,
@@ -718,7 +722,7 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     buildMockFetch();
     vi.spyOn(api, 'getWorkbenchWorkload').mockResolvedValue({
       developers: [], total_developers: 0, overloaded_developer_count: 0,
-      stalled_requirement_count: 0, blocked_requirement_count: 0,
+      stalled_requirement_count: 0, blocked_requirement_count: 0, unassigned_requirements: [],
     });
     const client = new QueryClient();
     const view = render(<QueryClientProvider client={client}><WorkbenchPage manager={false} /></QueryClientProvider>);
@@ -737,6 +741,23 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     expect(screen.getByText('待评审 2')).toBeVisible();
     expect(screen.getByText('待交测 1')).toBeVisible();
     expect(screen.getByText('当前筛选条件下无在途主责需求')).toBeVisible();
+  });
+
+  it.each([
+    ['development', '待排期'],
+    ['uat_test', '未记录'],
+    ['uat_acceptance', '未记录'],
+    ['completed', '未记录'],
+  ] as const)('shows missing development plan dates for a member in %s', async (stage, label) => {
+    buildMockFetch({ requirementStage: stage });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RequirementDrawer manager={false} requirementId={102} developers={[]} onClose={() => {}} />
+      </QueryClientProvider>,
+    );
+    const schedule = within(await screen.findByRole('region', { name: '需求排期' }));
+    expect(schedule.getByText(`计划开始：${label}`)).toBeVisible();
+    expect(schedule.getByText(`计划提测：${label}`)).toBeVisible();
   });
 
   it('renders View A calibrated workload, neutral repeat-reopen, unscheduled Gantt, and role-based View B', async () => {
@@ -767,6 +788,10 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
 
     // Switch to UAT Test Support tab
     fireEvent.click(screen.getByRole('tab', { name: /UAT 测试支持工作项/ }));
+    const registerSupport = await screen.findByRole('button', { name: '登记支持项' });
+    expect(registerSupport).toHaveClass('bg-action', 'hover:bg-action-hover', 'active:bg-action-pressed');
+    expect(screen.getByText('支持中', { selector: 'div' }).nextElementSibling).toHaveClass('text-info-ink');
+    expect(registerSupport.closest('form')?.querySelector('svg')).toHaveClass('text-info-ink');
     await waitFor(() => {
       expect(screen.getAllByText(/银联 UAT 联调造数与环境支持/).length).toBeGreaterThanOrEqual(1);
     });
@@ -798,6 +823,7 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     const patches: Record<string, unknown>[] = [];
     buildMockFetch({
       concurrentEdit: () => concurrent,
+      actualTestAt: '2026-12-16T02:15:31Z',
       onPatchReq: (_url, body) => patches.push(body),
     });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -845,6 +871,31 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     expect(undo).toHaveBeenCalledWith(101, 'entry', 4);
   });
 
+  it.each([
+    ['edit', '2026-12-16T23:59:07', '2026-12-16T23:59:07+08:00'],
+    ['clear', '', null],
+  ] as const)('sends a Beijing handoff time on explicit %s only', async (mode, input, payload) => {
+    const patches: Record<string, unknown>[] = [];
+    buildMockFetch({
+      actualTestAt: '2026-12-16T02:15:31Z',
+      onPatchReq: (_url, body) => patches.push(body),
+    });
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: /SB-1001/ }));
+    const field = await screen.findByLabelText('首次实际提测时间（北京时间）');
+    expect((field as HTMLInputElement).value.replace(/\.000$/, '')).toBe('2026-12-16T10:15:31');
+    if (mode === 'edit') fireEvent.change(field, { target: { value: input } });
+    else fireEvent.click(screen.getByRole('button', { name: '清空实际时间' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存治理变更' }));
+    await waitFor(() => {
+      const [patch] = patches;
+      const sent = patch?.actual_test_at;
+      expect(patches).toHaveLength(1);
+      expect({ ...patch, actual_test_at: typeof sent === 'string' ? sent.replace('.000+08:00', '+08:00') : sent })
+        .toEqual({ expected_row_version: 3, actual_test_at: payload });
+    });
+  });
+
   it('resets RequirementDrawer defect drafts on switch (P1-18) and sends diff-only PATCH with expected_row_version', async () => {
     const patchCalls: Record<string, unknown>[] = [];
     buildMockFetch({ onPatchReq: (_url, body) => patchCalls.push(body) });
@@ -861,6 +912,9 @@ describe('DevEff Manager Workbench UI (Wave 1 Calibrated)', () => {
     });
 
     // 2. Type unsaved defect draft + check Hotfix checkbox on Req 101
+    expect(screen.getByText('打回返工').closest('li')?.firstElementChild).toHaveClass('bg-risk-mark');
+    expect(screen.getByRole('button', { name: '登记缺陷' }))
+      .toHaveClass('bg-action', 'hover:bg-action-hover', 'active:bg-action-pressed');
     const defectInput = screen.getByPlaceholderText(/登记关键缺陷/) as HTMLInputElement;
     const defectStage = screen.getByLabelText('缺陷发现阶段') as HTMLSelectElement;
     expect(Array.from(defectStage.options, (option) => [option.value, option.label]))

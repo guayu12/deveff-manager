@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -189,6 +190,25 @@ class RequirementReworkTags(BaseModel):
     rework_tag_counts: dict[ReworkTagCode, int] = Field(default_factory=dict)
 
 
+class TestScheduleStatus(BaseModel):
+    status: Literal[
+        "pending", "unrecorded", "recorded", "due", "overdue", "early", "late", "on_time",
+    ]
+    planned_date: date | None = None
+    actual_test_at: UtcDateTime | None = None
+    actual_date: date | None = None
+    days: int = 0
+    segment_start: date | None = None
+    segment_end: date | None = None
+    planned_days: int | None = None
+    elapsed_days: int | None = None
+    returned_from_uat: bool = False
+
+    @property
+    def is_alert(self) -> bool:
+        return self.status in ("due", "overdue")
+
+
 class WorkloadRequirementItem(RequirementReworkTags):
     id: int
     external_id: str
@@ -217,6 +237,7 @@ class WorkloadRequirementItem(RequirementReworkTags):
     cross_tester_name: str | None = None
     planned_start_date: date | None = None
     planned_test_date: date | None = None
+    test_schedule: TestScheduleStatus | None = None
     planned_release_date: date | None = None
     actual_release_date: date | None = None
 
@@ -253,6 +274,7 @@ class WorkbenchWorkloadResponse(BaseModel):
     overloaded_developer_count: int
     stalled_requirement_count: int
     blocked_requirement_count: int = 0
+    unassigned_requirements: list[WorkloadRequirementItem] = Field(default_factory=list)
 
 
 class ScheduleVersionMeta(BaseModel):
@@ -260,7 +282,6 @@ class ScheduleVersionMeta(BaseModel):
     code: str
     name: str
     status: VersionStatus
-    color_key: str
     planned_freeze_date: date | None = None
     planned_release_date: date | None = None
 
@@ -271,7 +292,6 @@ class ScheduleBarItem(BaseModel):
     title: str
     version_id: int | None = None
     version_code: str | None = None
-    color_key: str
     current_stage: StageName
     difficulty: DifficultyTier | None = None
     xl_split_warning: bool
@@ -285,6 +305,7 @@ class ScheduleBarItem(BaseModel):
     release_date: date | None = None
     is_date_inherited: bool = False
     has_overlap_conflict: bool
+    test_schedule: TestScheduleStatus | None = None
 
 
 class UnscheduledRequirementItem(BaseModel):
@@ -296,16 +317,30 @@ class UnscheduledRequirementItem(BaseModel):
     current_stage: StageName
     difficulty: DifficultyTier | None = None
     reason: str = "缺少计划开始/提测日期"
+    test_schedule: TestScheduleStatus | None = None
+
+
+class ScheduleFirstTestItem(BaseModel):
+    requirement_id: int
+    external_id: str
+    title: str
+    version_code: str | None = None
+    current_stage: StageName
+    first_plan_start: date | None = None
+    first_plan_end: date | None = None
+    test_schedule: TestScheduleStatus
 
 
 class DeveloperScheduleRow(BaseModel):
-    developer: DeveloperBrief
+    developer: DeveloperBrief | None
     spanning_version_count: int
     released_to_uat_count: int = 0
     has_parallel_version_conflict: bool
     conflict_pairs: list[str]
     bars: list[ScheduleBarItem]
+    scheduled_count: int
     unscheduled_items: list[UnscheduledRequirementItem] = Field(default_factory=list)
+    first_tests: list[ScheduleFirstTestItem] = Field(default_factory=list)
 
 
 class WorkbenchScheduleResponse(BaseModel):
@@ -406,6 +441,9 @@ class RequirementDetailResponse(RequirementReworkTags):
     cross_tester_name: str | None = None
     planned_start_date: date | None = None
     planned_test_date: date | None = None
+    test_schedule: TestScheduleStatus | None = None
+    actual_test_at: UtcDateTime | None = None
+    initial_test_delta_days: int | None = None
     planned_release_date: date | None = None
     initial_planned_start_date: date | None = None
     initial_planned_test_date: date | None = None
@@ -438,6 +476,7 @@ class RequirementPatchRequest(BaseModel):
     cross_tester_id: int | None = None
     planned_start_date: date | None = None
     planned_test_date: date | None = None
+    actual_test_at: Annotated[AwareDatetime, AfterValidator(ensure_utc)] | None = None
     actual_release_date: date | None = None
     current_stage: StageName | None = None
     is_blocked: bool | None = None

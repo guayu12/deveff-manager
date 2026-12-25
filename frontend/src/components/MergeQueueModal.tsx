@@ -8,7 +8,7 @@ const groups = [
   ['field_conflict', '状态与字段冲突'],
   ['missing_from_source', '神兵未返回（可能已完结或归档）'],
 ] as const;
-const button = 'rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-50';
+const button = 'rounded-md border border-control px-3 py-1.5 text-xs font-medium disabled:opacity-50';
 const planDates = [
   ['planned_start_date', '计划开始'],
   ['planned_test_date', '计划提测'],
@@ -53,33 +53,33 @@ function MergeCard({ item, locals, onResolve, disabled }: {
     });
 
   return (
-    <article className="space-y-3 rounded-lg border border-slate-200 p-3">
+    <article className="space-y-3 rounded-lg border border-edge p-3">
       {item.candidate_type === 'new_item' && item.mirror.plan_date_warning && (
-        <p className="rounded-md bg-amber-100 px-2 py-1.5 text-xs text-amber-950">
+        <p className="rounded-md bg-warn-bg px-2 py-1.5 text-xs text-warn-ink">
           {item.mirror.plan_date_warning}。导入时将跳过异常计划日期，保留神兵镜像对照，请导入后在本地补正排期。
         </p>
       )}
       <div>
         <h4 className="font-medium">{item.mirror.external_id} · {item.mirror.title}</h4>
-        <p className="text-xs text-slate-600">{sourceStage(item.mirror.mapped_stage, item.mirror.raw_stage)} · {item.mirror.version_code ?? '版本未标注'}</p>
+        <p className="text-xs text-ink-muted">{sourceStage(item.mirror.mapped_stage, item.mirror.raw_stage)} · {item.mirror.version_code ?? '版本未标注'}</p>
         {(item.mirror.owner_name || item.mirror.owner_account) && (
-          <p className="text-xs text-slate-600">
+          <p className="text-xs text-ink-muted">
             主开发 {[item.mirror.owner_name, item.mirror.owner_account].filter(Boolean).join(' · ')}
           </p>
         )}
         {item.mirror.owner_source === 'current_owner_fallback' && (
-          <p className="text-xs text-amber-800">回退自当前处理人，可能非研发本人。</p>
+          <p className="text-xs text-warn-ink">回退自当前处理人，可能非研发本人。</p>
         )}
         {(item.mirror.developer_count ?? 0) > 1 && (
-          <p className="text-xs text-slate-600">来源有 {item.mirror.developer_count} 位开发人员，镜像记录首位。</p>
+          <p className="text-xs text-ink-muted">来源有 {item.mirror.developer_count} 位开发人员，镜像记录首位。</p>
         )}
         {item.needs_manual_stage && (
-          <p className="text-xs text-amber-800">{item.stage_review_reason ?? '来源阶段待人工核对。'}</p>
+          <p className="text-xs text-warn-ink">{item.stage_review_reason ?? '来源阶段待人工核对。'}</p>
         )}
-        {item.mirror.activity_sync_error && <p className="text-xs text-amber-800">动态待补采或核对。</p>}
+        {item.mirror.activity_sync_error && <p className="text-xs text-warn-ink">动态待补采或核对。</p>}
       </div>
       {item.candidate_type === 'new_item' && (
-        <dl className="grid grid-cols-2 gap-2 text-xs text-slate-600">
+        <dl className="grid grid-cols-2 gap-2 text-xs text-ink-muted">
           {planDates.map(([key, label]) => (
             <div key={key}><dt>{label}</dt><dd className="font-medium">{item.mirror[key] ?? '—'}</dd></div>
           ))}
@@ -93,7 +93,7 @@ function MergeCard({ item, locals, onResolve, disabled }: {
         <>
           {!!fields.length && <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="text-slate-600"><tr><th>合入字段</th><th>本地实际</th><th>神兵镜像</th></tr></thead>
+              <thead className="text-ink-muted"><tr><th>合入字段</th><th>本地实际</th><th>神兵镜像</th></tr></thead>
               <tbody>
                 {fields.map((row) => (
                   <tr key={row.field} className="border-t border-slate-100">
@@ -108,18 +108,18 @@ function MergeCard({ item, locals, onResolve, disabled }: {
                         />
                         {row.label}
                       </label>
-                      {row.local_schedule_override && <span className="text-xs text-amber-800">本地排期已手动调整</span>}
+                      {row.local_schedule_override && <span className="text-xs text-warn-ink">本地排期已手动调整</span>}
                     </td>
                     <td className="pr-3">{displayValue(row.local_value, row.field)}</td>
                     <td>{row.field === 'current_stage'
                       ? sourceStage(item.mirror.mapped_stage, row.raw_mirror_value)
                       : row.raw_mirror_value || displayValue(row.mirror_value, row.field)}
                       {row.activity_occurred_at && (
-                        <time dateTime={row.activity_occurred_at} className="block text-xs text-slate-600">
+                        <time dateTime={row.activity_occurred_at} className="block text-xs text-ink-muted">
                           {new Date(row.activity_occurred_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
                         </time>
                       )}
-                      {row.activity_time_note && <p className="text-xs text-amber-800">{row.activity_time_note}</p>}
+                      {row.activity_time_note && <p className="text-xs text-warn-ink">{row.activity_time_note}</p>}
                     </td>
                   </tr>
                 ))}
@@ -148,7 +148,7 @@ function MergeCard({ item, locals, onResolve, disabled }: {
             <button type="button" className={button} disabled={disabled}
               onClick={() => resolve('keep_local')}>维持本地</button>
           </div>
-          <p className="text-xs text-slate-600">维持本地后，神兵业务字段再次变更时才会重新提示。</p>
+          <p className="text-xs text-ink-muted">维持本地后，神兵业务字段再次变更时才会重新提示。</p>
         </>
       )}
       {item.candidate_type === 'new_item' && (
@@ -156,7 +156,7 @@ function MergeCard({ item, locals, onResolve, disabled }: {
           <button type="button" className={button} disabled={disabled || !item.mirror.mapped_stage}
             onClick={() => resolve('import_as_new')}>导入为本地需求</button>
           <label className="text-xs">关联已有本地任务
-            <select className="ml-2 rounded border border-slate-300 p-1" value={target?.id ?? ''}
+            <select className="ml-2 rounded border border-control p-1" value={target?.id ?? ''}
               onChange={(event) => setTarget(locals.find((row) => row.id === Number(event.target.value)))}>
               <option value="">选择本地任务</option>
               {locals.map((local) => <option key={local.id} value={local.id}>{local.local_code ?? local.external_id} · {local.title}</option>)}
@@ -319,7 +319,7 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
   return (
     <WorkbenchDialog title="待合并确认" onClose={onClose} wide closeDisabled={single.isPending || batch.isPending}>
       {!!skippedDates.length && (
-        <div role="status" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+        <div role="status" className="space-y-2 rounded-lg border border-amber-200 bg-warn-bg p-3 text-sm text-warn-ink">
           <div className="flex items-start justify-between gap-2">
             <p>以下需求的神兵计划日期已跳过。请在本地需求抽屉核对排期。</p>
             <button type="button" className={button} onClick={() => setSkippedDates([])}>关闭提示</button>
@@ -331,13 +331,13 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
           </ul>
         </div>
       )}
-      {(conflict || error) && <p role="alert" className="text-sm text-rose-700">{conflict ?? error?.message}</p>}
-      {conflict && query.error && <p role="alert" className="text-sm text-rose-700">{query.error.message}</p>}
+      {(conflict || error) && <p role="alert" className="text-sm text-risk-ink">{conflict ?? error?.message}</p>}
+      {conflict && query.error && <p role="alert" className="text-sm text-risk-ink">{query.error.message}</p>}
       {selectionChanged && (
-        <p role="status" className="text-sm text-amber-800">部分已选条目内容已更新，请核对后重新勾选</p>
+        <p role="status" className="text-sm text-warn-ink">部分已选条目内容已更新，请核对后重新勾选</p>
       )}
       {query.isLoading && <p className="text-sm">正在加载待合并项…</p>}
-      {query.isSuccess && !items.length && <p className="text-sm text-slate-600">暂无待合并项。</p>}
+      {query.isSuccess && !items.length && <p className="text-sm text-ink-muted">暂无待合并项。</p>}
       {!!active.length && (
         <section className="space-y-2">
           <h3 className="font-semibold">当前在研 / 优先处理（{active.length}）</h3>
@@ -365,12 +365,12 @@ export function MergeQueueModal({ onClose }: { onClose: () => void }) {
               </button>
             </div>
             {applyMirror && (
-              <p className="text-xs text-slate-600">
+              <p className="text-xs text-ink-muted">
                 批量采用将按神兵镜像更新本组所有可合并字段（默认按正常流转并迁移未闭环子项，包括已手动调整的计划日期；如需阶段纠偏或保留原版本请先逐条处理）。
               </p>
             )}
             {rows.length > 500 && <p className="text-xs">超过 500 项，请逐条确认。</p>}
-            {needsReview && <p className="text-xs text-amber-800">来源阶段待核对，请逐条处理。</p>}
+            {needsReview && <p className="text-xs text-warn-ink">来源阶段待核对，请逐条处理。</p>}
             {rows.map(renderCard)}
           </section>
         );

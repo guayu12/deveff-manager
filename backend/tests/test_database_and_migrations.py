@@ -14,9 +14,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from alembic import command
-from app.core.config import BACKEND_DIR
+from app.cli import lifecycle
+from app.core.config import BACKEND_DIR, Settings
 from app.core.database import backup_sqlite_database, build_engine
-from app.models import DevExPulseResponse, Requirement, RequirementStageEvent
+from app.models import Account, DevExPulseResponse, Requirement, RequirementStageEvent
 
 
 def _make_alembic_config(db_url: str) -> Config:
@@ -30,9 +31,9 @@ def test_initial_schema_roundtrip(tmp_path: Path) -> None:
     db_path = tmp_path / "alembic_test.db"
     db_url = f"sqlite:///{db_path.as_posix()}"
     cfg = _make_alembic_config(db_url)
-    (revision,) = list(ScriptDirectory.from_config(cfg).walk_revisions())
-    assert revision.revision == "20261218_0001"
-    assert revision.down_revision is None
+    head, initial = ScriptDirectory.from_config(cfg).walk_revisions()
+    assert (head.revision, head.down_revision) == ("20261224_0002", "20261218_0001")
+    assert initial.revision == "20261218_0001" and initial.down_revision is None
 
     expected = {
         "accounts",
@@ -70,7 +71,7 @@ def _check_initial_schema(cfg: Config, db_url: str, expected_tables: set[str]) -
     try:
         with engine.connect() as conn:
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "20261218_0001"
+                "20261224_0002"
             )
             assert conn.execute(text("PRAGMA journal_mode")).scalar_one() == "wal"
             assert conn.execute(text("PRAGMA foreign_keys")).scalar_one() == 1
@@ -80,6 +81,7 @@ def _check_initial_schema(cfg: Config, db_url: str, expected_tables: set[str]) -
         assert set(inspector.get_table_names()) == expected_tables | {"alembic_version"}
 
         req_cols = {column["name"] for column in inspector.get_columns("requirements")}
+        assert "actual_test_at" in req_cols
         assert {"initial_planned_start_date", "initial_planned_test_date", "rework_tags_json"} <= (
             req_cols
         )
@@ -214,3 +216,46 @@ def test_sqlite_online_backup_integrity(tmp_path: Path) -> None:
             conn.close()
     finally:
         engine.dispose()
+
+
+def test_explicit_upgrade_preserves_existing_account_plan_and_event(tmp_path: Path) -> None:
+    file = tmp_path / "existing.db"
+    url = f"sqlite:///{file.as_posix()}"
+    cfg = _make_alembic_config(url)
+    command.upgrade(cfg, "head")
+    stamp = datetime(2026, 12, 21, 1, tzinfo=UTC)
+    engine = build_engine(url)
+    with Session(engine) as session:
+        session.add(Account(username="fixture", role="manager", password_hash="synthetic-hash"))
+        req = Requirement(
+            external_id="#R16-old", title="旧库样本", current_stage="uat_test",
+            stage_entered_at=stamp, planned_start_date=date(2026, 12, 17),
+            planned_test_date=date(2026, 12, 21), row_version=7,
+        )
+        session.add(req)
+        session.flush()
+        session.add(RequirementStageEvent(
+            requirement_id=req.id, from_stage="development", to_stage="uat_test",
+            event_type="enter", occurred_at=stamp, observed_at=stamp,
+        ))
+        session.commit()
+    engine.dispose()
+
+    command.downgrade(cfg, "20261218_0001")
+    with closing(sqlite3.connect(file)) as db:
+        before_req = db.execute("SELECT * FROM requirements").fetchall()
+        before_event = db.execute("SELECT * FROM requirement_stage_events").fetchall()
+        before_account = db.execute("SELECT * FROM accounts").fetchall()
+        old_columns = {col[1] for col in db.execute("PRAGMA table_info(requirements)")}
+        assert "actual_test_at" not in old_columns
+
+    settings = Settings(deveff_state_dir=tmp_path, database_url=url)
+    assert lifecycle("migrate", tmp_path, settings) == 0
+    command.check(cfg)
+    with closing(sqlite3.connect(file)) as db:
+        assert db.execute("SELECT * FROM requirements").fetchall() == [
+            (*row, None) for row in before_req
+        ]
+        assert db.execute("SELECT * FROM requirement_stage_events").fetchall() == before_event
+        assert db.execute("SELECT * FROM accounts").fetchall() == before_account
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

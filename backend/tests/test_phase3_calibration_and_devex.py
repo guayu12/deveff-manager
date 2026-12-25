@@ -106,6 +106,7 @@ def test_four_dimensions(
         if i == 0:
             r.initial_planned_test_date = date(2026, 3, 9)
             r.planned_test_date = date(2026, 3, 11)
+            r.actual_test_at = at
             add_event(db, r, "enter", "development", "uat_test", at)
             add_event(db, r, "reopen", "uat_test", "development", bj(3, 11))
             db.add(

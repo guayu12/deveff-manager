@@ -14,7 +14,6 @@ from app.core.constants import (
     BAD_CASE_REASON_LABELS_ZH,
     CREDIT_TYPE_LABELS_ZH,
     DEFECT_STAGE_LABELS_ZH,
-    DEV_CAPACITY_RELEASED_STAGES,
     HIGH_SEVERITY_DEFECT_AGING_WORKDAYS,
     HIGH_SEVERITY_DEFECTS,
     NON_FLOW_EVENT_TYPES,
@@ -85,6 +84,7 @@ from app.schemas.insights import (
     UatSupportVersionRow,
 )
 from app.services.quality_service import UAT_SUPPORT_RESOLVED_STATUSES
+from app.services.test_schedule_service import effective_test_date
 
 DIFFICULTY_LABELS_ZH = {"unassessed": "未评估"}
 PERIOD_DAYS = {"7d": 7, "30d": 30, "90d": 90}
@@ -234,13 +234,8 @@ def build_predictability(
         events = sorted(
             events_by_req.get(req.id, []), key=lambda e: (ensure_utc(e.occurred_at), e.id)
         )
-        test_event = _first_event(events, DEV_CAPACITY_RELEASED_STAGES)
-        if (
-            test_event is not None
-            and test_event.from_stage is not None
-            and scope.in_period(test_event.occurred_at)
-        ):
-            test_pairs.append((req, business_today(test_event.occurred_at)))
+        if req.actual_test_at is not None and scope.in_period(req.actual_test_at):
+            test_pairs.append((req, business_today(req.actual_test_at)))
         done_event = _first_event(events, ("completed",))
         if (
             done_event is not None
@@ -252,10 +247,16 @@ def build_predictability(
 
     return Predictability(
         test_vs_baseline=_predictability(
-            [(actual, r.initial_planned_test_date) for r, actual in test_pairs]
+            [
+                (actual, effective_test_date(
+                    r.initial_planned_start_date, r.initial_planned_test_date,
+                ))
+                for r, actual in test_pairs
+            ]
         ),
         test_vs_current_plan=_predictability(
-            [(actual, r.planned_test_date) for r, actual in test_pairs]
+            [(actual, effective_test_date(r.planned_start_date, r.planned_test_date))
+             for r, actual in test_pairs]
         ),
         release_vs_version_plan=_predictability(release_pairs),
         plan_changed_count=sum(
@@ -840,6 +841,8 @@ def render_insights_markdown(overview: InsightsOverviewResponse) -> str:
     pred = flow.predictability
     lines += [
         "",
+        "提测按已记录的首次实际提测统计，以北京时间归期，缺计划的样本不计入按期率。"
+        "交付沿用首次进入完成的事件。", "",
         "| 可预测性 | 总体 | 有计划日期 | 按期率 | 缺失日期 |",
         "| --- | --- | --- | --- | --- |",
     ]

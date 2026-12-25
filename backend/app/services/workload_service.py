@@ -23,13 +23,14 @@ from app.core.constants import (
     StageName,
     VersionStatus,
 )
-from app.core.time_utils import ensure_utc, utcnow
+from app.core.time_utils import business_today, ensure_utc, utcnow
 from app.core.version_utils import VersionKind
 from app.models import Defect, Deployment, Requirement, UatSupportItem, UserIdentity, Version
 from app.schemas import (
     DeveloperBrief,
     DeveloperWorkloadCard,
     ReworkTagRecord,
+    TestScheduleStatus,
     VersionBrief,
     VersionHealthSummary,
     WorkbenchSummaryResponse,
@@ -43,7 +44,10 @@ from app.services.quality_service import (
     count_open_defects,
     evaluate_stall_status,
     has_recent_repeat_reopen,
+    recent_reopen_event_filter,
 )
+from app.services.stage_diff_service import read_uat_returns
+from app.services.test_schedule_service import evaluate_test_schedule
 from app.services.uat_support_service import to_uat_support_brief
 
 
@@ -317,12 +321,34 @@ def build_workbench_workload(
                 selectinload(Requirement.version),
                 selectinload(Requirement.code_reviewer),
                 selectinload(Requirement.cross_tester),
-                selectinload(Requirement.stage_events),
+                selectinload(Requirement.stage_events.and_(recent_reopen_event_filter(ref_now))),
                 selectinload(Requirement.defects),
             )
             .order_by(Requirement.external_id.asc())
         )
     )
+
+    today = business_today(ref_now)
+    scoped_requirements = [
+        req for req in active_requirements
+        if (version_id is None or req.version_id == version_id)
+        and (stage is None or req.current_stage == stage)
+    ]
+    returned_ids = read_uat_returns(db, [
+        req.id for req in scoped_requirements
+        if req.current_stage not in DEV_CAPACITY_RELEASED_STAGES
+    ])
+    unassigned = []
+    for req in scoped_requirements:
+        if req.owner_id is None:
+            test_schedule = evaluate_test_schedule(
+                req, today=today, returned_from_uat=req.id in returned_ids,
+            )
+            if test_schedule.is_alert or (
+                not alerts_only
+                and (test_schedule.status != "pending" or test_schedule.planned_date is not None)
+            ):
+                unassigned.append(_workload_item(req, ref_now, test_schedule))
 
     open_uat_items = list(
         db.scalars(
@@ -424,58 +450,20 @@ def build_workbench_workload(
         for req in filtered_reqs:
             if req.current_stage in stage_dist:
                 stage_dist[req.current_stage] += 1
-            dwell = compute_stage_dwell_hours(req, now=ref_now)
-            stalled, stall_reason, dwell_wd = evaluate_stall_status(req, now=ref_now)
-            repeat_reopen = has_recent_repeat_reopen(req.stage_events, as_of=ref_now)
-            open_def = count_open_defects(req.defects)
-
-            if stalled:
-                dev_stalled += 1
-            if req.is_blocked:
-                dev_blocked += 1
-
-            req_items.append(
-                WorkloadRequirementItem(
-                    id=req.id,
-                    external_id=req.external_id,
-                    title=req.title,
-                    version_id=req.version_id,
-                    version_code=req.version.code if req.version else None,
-                    current_stage=cast(StageName, req.current_stage),
-                    stage_entered_at=ensure_utc(req.stage_entered_at),
-                    stage_dwell_hours=dwell,
-                    stage_dwell_workdays=dwell_wd,
-                    is_stalled=stalled,
-                    stall_reason=stall_reason,
-                    is_blocked=req.is_blocked,
-                    blocker_reason=req.blocker_reason,
-                    blocker_next_action=req.blocker_next_action,
-                    blocker_next_check_date=req.blocker_next_check_date,
-                    difficulty=cast(DifficultyTier, req.difficulty)
-                    if req.difficulty is not None
-                    else None,
-                    difficulty_weight=req.difficulty_weight,
-                    xl_split_warning=req.xl_split_warning,
-                    reopen_count=req.reopen_count,
-                    repeat_reopen_review=repeat_reopen,
-                    open_defect_count=open_def,
-                    code_reviewer_id=req.code_reviewer_id,
-                    code_reviewer_name=req.code_reviewer.name if req.code_reviewer else None,
-                    cross_tester_id=req.cross_tester_id,
-                    cross_tester_name=req.cross_tester.name if req.cross_tester else None,
-                    planned_start_date=req.planned_start_date,
-                    planned_test_date=req.planned_test_date,
-                    planned_release_date=req.version_planned_release_date,
-                    rework_tag_counts=req.rework_tag_counts,
-                    rework_tag_records=[
-                        ReworkTagRecord.model_validate(record) for record in req.rework_tags_json
-                    ],
-                    actual_release_date=req.actual_release_date,
-                )
+            test_schedule = evaluate_test_schedule(
+                req, today=today, returned_from_uat=req.id in returned_ids,
             )
+            item = _workload_item(req, ref_now, test_schedule)
+            dev_stalled += int(item.is_stalled)
+            dev_blocked += int(item.is_blocked)
+            req_items.append(item)
 
-        has_any_alert = is_overloaded or dev_stalled > 0 or dev_blocked > 0
-        if alerts_only and not has_any_alert:
+        alert_items = [
+            item for item in req_items
+            if item.is_stalled or item.is_blocked
+            or (item.test_schedule and item.test_schedule.is_alert)
+        ]
+        if alerts_only and not (is_overloaded or alert_items):
             continue
         displayed_reviews = visible_reviews[dev.id]
         displayed_cross_tests = visible_cross_tests[dev.id]
@@ -509,7 +497,7 @@ def build_workbench_workload(
                 ),
                 collab_load_count=displayed_collab,
                 active_uat_support_items=[to_uat_support_brief(u) for u in dev_uat_display],
-                active_requirements=req_items,
+                active_requirements=alert_items if alerts_only and not is_overloaded else req_items,
             )
         )
 
@@ -519,4 +507,47 @@ def build_workbench_workload(
         overloaded_developer_count=overloaded_count,
         stalled_requirement_count=total_stalled,
         blocked_requirement_count=total_blocked,
+        unassigned_requirements=unassigned,
+    )
+
+
+def _workload_item(
+    req: Requirement, now: datetime, test_schedule: TestScheduleStatus | None,
+) -> WorkloadRequirementItem:
+    stalled, stall_reason, dwell_wd = evaluate_stall_status(req, now=now)
+    return WorkloadRequirementItem(
+        id=req.id,
+        external_id=req.external_id,
+        title=req.title,
+        version_id=req.version_id,
+        version_code=req.version.code if req.version else None,
+        current_stage=cast(StageName, req.current_stage),
+        stage_entered_at=ensure_utc(req.stage_entered_at),
+        stage_dwell_hours=compute_stage_dwell_hours(req, now=now),
+        stage_dwell_workdays=dwell_wd,
+        is_stalled=stalled,
+        stall_reason=stall_reason,
+        is_blocked=req.is_blocked,
+        blocker_reason=req.blocker_reason,
+        blocker_next_action=req.blocker_next_action,
+        blocker_next_check_date=req.blocker_next_check_date,
+        difficulty=cast(DifficultyTier | None, req.difficulty),
+        difficulty_weight=req.difficulty_weight,
+        xl_split_warning=req.xl_split_warning,
+        reopen_count=req.reopen_count,
+        repeat_reopen_review=has_recent_repeat_reopen(req.stage_events, as_of=now),
+        open_defect_count=count_open_defects(req.defects),
+        code_reviewer_id=req.code_reviewer_id,
+        code_reviewer_name=req.code_reviewer.name if req.code_reviewer else None,
+        cross_tester_id=req.cross_tester_id,
+        cross_tester_name=req.cross_tester.name if req.cross_tester else None,
+        planned_start_date=req.planned_start_date,
+        planned_test_date=req.planned_test_date,
+        test_schedule=test_schedule,
+        planned_release_date=req.version_planned_release_date,
+        rework_tag_counts=req.rework_tag_counts,
+        rework_tag_records=[
+            ReworkTagRecord.model_validate(record) for record in req.rework_tags_json
+        ],
+        actual_release_date=req.actual_release_date,
     )

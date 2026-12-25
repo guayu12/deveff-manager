@@ -505,7 +505,7 @@ it('shows the linked card number and estimate as read-only in the requirement dr
       stage_entered_at: '2026-12-17T08:00:00Z', stage_dwell_hours: 0, stage_dwell_workdays: 0,
       is_stalled: false, stall_reason: null, owner_id: null, owner_name: null,
       code_reviewer_id: null, code_reviewer_name: null, cross_tester_id: null, cross_tester_name: null,
-      planned_start_date: null, planned_test_date: null, planned_release_date: null,
+      planned_start_date: null, planned_test_date: null, planned_release_date: null, test_schedule: null,
       actual_release_date: null, local_schedule_override: false, difficulty: null,
       difficulty_weight: null, xl_split_warning: false, xl_split_advice: null, is_blocked: false,
       blocker_reason: null, blocker_next_action: null, blocker_next_check_date: null,

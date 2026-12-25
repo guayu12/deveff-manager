@@ -29,10 +29,10 @@ export function InsightsPage({ manager = false }: { manager?: boolean }) {
         filters={data?.filters}
       />
       {overview.isLoading && customRangeValid(filters) && (
-        <p role="status" className="text-xs text-slate-500">正在加载洞察数据…</p>
+        <p role="status" className="text-xs text-ink-muted">正在加载洞察数据…</p>
       )}
       {overview.error && (
-        <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+        <p role="alert" className="rounded-lg border border-risk-mark bg-risk-bg p-3 text-xs text-risk-ink">
           {overview.error instanceof ApiError ? overview.error.message : '洞察数据加载失败'}
         </p>
       )}

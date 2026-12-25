@@ -1,4 +1,4 @@
-"""Build the versioned Linux aarch64 service and matching office kit from local inputs."""
+"""Build an app, Linux aarch64 runtime, or office extension from local inputs."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import argparse
 import gzip
 import json
 import re
-import shutil
 import tarfile
 import tempfile
 from hashlib import sha256
@@ -15,9 +14,12 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNTIME_ARCHIVE_SHA = "9844dfc037d82628e9fe6b22de720a920f978dce497481a234107c8531f5f787"
-CPYTHON_SHA = "377068f63325422b75679c9c1b3f9a73d5630ea545b289cfe4bc6b969dfd1c20"
-MIGRATION = "backend/alembic/versions/20261218_0001_initial_schema.py"
+RUNTIME_SCRIPTS = ("scripts/linux-release-common.sh", "scripts/linux-runtime-compat.py")
+REQUIREMENTS = "backend/requirements-runtime.txt"
+MIGRATIONS = (
+    "backend/alembic/versions/20261218_0001_initial_schema.py",
+    "backend/alembic/versions/20261224_0002_actual_test_at.py",
+)
 EXTENSION = (
     "address.js", "manifest.json", "popup.css", "popup.html", "popup.js",
     "projection.js", "protocol.js", "site.json", "source.js", "worker.js",
@@ -64,56 +66,73 @@ def checksum_manifest(files: dict[str, bytes]) -> bytes:
     return "".join(f"{digest(data)}  {name}\n" for name, data in sorted(files.items())).encode()
 
 
-def offline_runtime(source: Path) -> dict[str, bytes]:
-    check(digest(source.read_bytes()) == RUNTIME_ARCHIVE_SHA, "Unexpected RDMC-006 archive")
-    with tarfile.open(source, "r:gz") as archive:
-        def read(name: str) -> bytes:
-            member = archive.getmember("rdmc006-probe/" + name)
-            check(member.isfile(), "Non-regular runtime member")
-            entry = archive.extractfile(member)
-            if entry is None:
-                raise ValueError(f"Missing runtime member {name}")
-            with entry:
-                return entry.read()
+def json_file(value: object) -> bytes:
+    return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
 
-        runtime = read("cpython-aarch64.tar.gz")
-        check(digest(runtime) == CPYTHON_SHA, "CPython checksum differs")
-        locked = read("requirements.txt")
-        pins = (ROOT / "backend/requirements-runtime.txt").read_text().splitlines()
-        records = dict(line.split(" --hash=sha256:") for line in locked.decode().splitlines())
-        check(set(pins) == set(records) and len(records) == 21, "Runtime pins differ")
-        matched: set[str] = set()
-        files = {"cpython-aarch64.tar.gz": runtime, "requirements-offline.txt": locked}
-        for member in archive.getmembers():
-            if not (member.name.startswith("rdmc006-probe/wheels/")
-                    and member.name.endswith(".whl")):
-                continue
-            path = member.name.removeprefix("rdmc006-probe/")
-            name, version, _ = Path(path).name.split("-", 2)
-            pin = name.replace("_", "-") + "==" + version
-            data = read(path)
-            check(pin not in matched and digest(data) == records.get(pin), f"Wrong wheel {path}")
-            check(path.endswith("-none-any.whl") or "aarch64" in path, f"Incompatible wheel {path}")
-            files[path] = data
-            matched.add(pin)
-        check(matched == set(pins), "Missing runtime wheels")
-    return {"runtime/" + name: data for name, data in files.items()}
+
+def runtime_spec(pins: bytes) -> tuple[dict[str, str], bytes, dict[str, str]]:
+    spec = json.loads((ROOT / "scripts/linux-runtime-build.json").read_bytes())
+    check(spec["platform"] == "linux-aarch64", "Unsupported runtime platform")
+    check(spec["implementation"] == "cpython", "Unsupported Python implementation")
+    check(re.fullmatch(r"3\.12\.[0-9]+", spec["python"]) is not None, "Invalid Python version")
+    check(re.fullmatch(r"[0-9a-f]{64}", spec["cpython_sha256"]) is not None, "Invalid Python digest")
+    lock = (ROOT / "scripts/linux-runtime-lock.txt").read_bytes()
+    records = {}
+    for line in lock.decode().splitlines():
+        pin, sep, wheel_sha = line.partition(" --hash=sha256:")
+        check(bool(sep and re.fullmatch(r"[0-9a-f]{64}", wheel_sha) and pin not in records),
+              "Invalid or duplicate runtime lock entry")
+        records[pin] = wheel_sha
+    required = pins.decode().splitlines()
+    check(bool(records) and sorted(required) == sorted(records),
+          "Runtime pins differ from the offline lock. Build and verify a matching runtime.")
+    spec["lock_sha256"] = digest(lock)
+    spec["requirements_sha256"] = digest(pins)
+    spec["runtime_id"] = f"linux-aarch64-cpython-{spec['python']}-{digest(json_file(spec))[:16]}"
+    return spec, lock, records
+
+
+def offline_runtime(python_archive: Path, wheelhouse: Path) -> tuple[str, dict[str, bytes]]:
+    pins = (ROOT / REQUIREMENTS).read_bytes()
+    spec, lock, records = runtime_spec(pins)
+    runtime = python_archive.read_bytes()
+    check(digest(runtime) == spec["cpython_sha256"], "CPython checksum differs")
+    files = {name: (ROOT / name).read_bytes() for name in (
+        *RUNTIME_SCRIPTS, "scripts/install-linux-runtime.sh",
+    )}
+    files.update({
+        "RUNTIME.json": json_file(spec), "requirements.txt": pins,
+        "requirements-offline.txt": lock, "cpython-aarch64.tar.gz": runtime,
+    })
+    matched = set()
+    for wheel in sorted(wheelhouse.glob("*.whl")):
+        name, version, _ = wheel.name.split("-", 2)
+        pin = name.replace("_", "-") + "==" + version
+        data = wheel.read_bytes()
+        check(pin not in matched and digest(data) == records.get(pin), f"Wrong wheel {wheel.name}")
+        check(wheel.name.endswith("-none-any.whl") or "aarch64" in wheel.name,
+              f"Incompatible wheel {wheel.name}")
+        files[f"wheels/{wheel.name}"] = data
+        matched.add(pin)
+    check(matched == records.keys(), "Missing runtime wheels")
+    return spec["runtime_id"], files
 
 
 def service_files(dist: Path) -> dict[str, bytes]:
     source = sorted((ROOT / "backend/app").rglob("*.py"))
     source += sorted((ROOT / "backend/alembic").rglob("*.py"))
     source += [ROOT / path for path in (
-        "backend/alembic.ini", "backend/requirements-runtime.txt",
-        "scripts/deveff.sh", "scripts/install-linux-runtime.sh",
+        "backend/alembic.ini", REQUIREMENTS, "deveff", "scripts/deveff.sh",
+        "scripts/prepare-linux-release.sh", *RUNTIME_SCRIPTS,
     )]
     check(all(not path.is_symlink() for path in source), "Symlink in service inputs")
     files = {path.relative_to(ROOT).as_posix(): path.read_bytes() for path in source}
     revisions = [path for path in files if path.startswith("backend/alembic/versions/")]
-    check(revisions == [MIGRATION], "Expected one initial migration")
+    check(tuple(revisions) == MIGRATIONS, "Unexpected Linux migration chain")
     check((dist / "index.html").is_file(), "Prebuilt frontend index is missing")
-    assets = {path.relative_to(dist).as_posix(): path.read_bytes()
-              for path in dist.rglob("*") if path.is_file()}
+    paths = list(dist.rglob("*"))
+    check(all(not path.is_symlink() for path in paths), "Symlink in frontend output")
+    assets = {path.relative_to(dist).as_posix(): path.read_bytes() for path in paths if path.is_file()}
     check(any(path.endswith(".js") for path in assets), "Prebuilt frontend JavaScript is missing")
     check(all(path in {"index.html", "favicon.svg"} or (
         path.startswith("assets/") and Path(path).suffix in {".js", ".css"}
@@ -135,20 +154,20 @@ def office_files() -> dict[str, bytes]:
     return files
 
 
-def write_service(path: Path, version: str, files: dict[str, bytes]) -> None:
+def write_service(path: Path, directory: str, files: dict[str, bytes]) -> None:
     with (
         path.open("xb") as output,
         gzip.GzipFile(fileobj=output, mode="wb", filename="", mtime=0) as compressed,
         tarfile.open(fileobj=compressed, mode="w") as archive,
     ):
         for name, data in sorted(files.items()):
-            member = tarfile.TarInfo(f"{version}/{name}")
-            member.mode = 0o755 if name.endswith(".sh") else 0o644
+            member = tarfile.TarInfo(f"{directory}/{name}")
+            member.mode = 0o755 if name == "deveff" or name.endswith(".sh") else 0o644
             member.size = len(data)
             archive.addfile(member, BytesIO(data))
 
 
-def write_office(path: Path, files: dict[str, bytes]) -> None:
+def write_zip(path: Path, files: dict[str, bytes]) -> None:
     with ZipFile(path, "x", compression=ZIP_DEFLATED) as archive:
         for name, data in sorted(files.items()):
             member = ZipInfo(name)
@@ -156,48 +175,70 @@ def write_office(path: Path, files: dict[str, bytes]) -> None:
             archive.writestr(member, data, compress_type=ZIP_DEFLATED)
 
 
-def build(version: str, source: Path, dist: Path, manual: Path, output: Path) -> None:
+def build_app(version: str, dist: Path, output: Path) -> Path:
     check(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9]+)?", version) is not None,
           "Use a version such as 0.1.0-rc1")
-    destination = output / version
-    check(not destination.exists(), "Release version already exists")
-    service = service_files(dist) | offline_runtime(source)
-    office = office_files()
+    destination = output / f"deveff-{version}-app.zip"
+    check(not destination.exists(), "App archive already exists")
+    service = service_files(dist)
+    spec, _, _ = runtime_spec(service[REQUIREMENTS])
+    manual = (ROOT / "docs/linux-runtime.md").read_bytes()
+    service.update({"RUNTIME.json": json_file(spec), "VERSION": f"{version}\n".encode(),
+                    "README.md": manual})
     service["SHA256SUMS"] = checksum_manifest(service)
-    office["SHA256SUMS"] = checksum_manifest(office)
-
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".deveff-release-", dir=output) as path:
-        staging = Path(path) / version
-        staging.mkdir()
-        write_service(staging / f"deveff-{version}-linux-aarch64.tar.gz", version, service)
-        write_office(staging / f"deveff-{version}-office-extension.zip", office)
-        shutil.copyfile(manual, staging / "README.md")
-        artifacts = {item.name: item.read_bytes() for item in staging.iterdir()}
+        artifact = Path(path) / f"deveff-{version}-linux-aarch64-app.tar.gz"
+        write_service(artifact, version, service)
+        artifacts = {artifact.name: artifact.read_bytes(), "README.md": manual}
         build_info = {
-            "version": version, "runtime_source_sha256": RUNTIME_ARCHIVE_SHA,
-            "cpython_sha256": CPYTHON_SHA, "wheels": 21,
+            "version": version, "kind": "app", "runtime": spec,
             "artifacts": {
                 name: {"bytes": len(data), "sha256": digest(data)}
                 for name, data in sorted(artifacts.items())
             },
         }
-        metadata = (json.dumps(build_info, indent=2) + "\n").encode()
-        (staging / "BUILD.json").write_bytes(metadata)
-        checksums = checksum_manifest(artifacts | {"BUILD.json": metadata})
-        (staging / "SHA256SUMS").write_bytes(checksums)
-        staging.rename(destination)
+        artifacts["BUILD.json"] = json_file(build_info)
+        artifacts["SHA256SUMS"] = checksum_manifest(artifacts)
+        staged = Path(path) / destination.name
+        write_zip(staged, artifacts)
+        destination.hardlink_to(staged)
+    return destination
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--runtime-source", type=Path, required=True)
-    parser.add_argument("--dist", type=Path, required=True)
-    parser.add_argument("--manual", type=Path, required=True)
+    parser.add_argument("--kind", choices=("app", "runtime", "office"), default="app")
+    parser.add_argument("--version")
+    parser.add_argument("--dist", type=Path)
+    parser.add_argument("--python-archive", type=Path)
+    parser.add_argument("--wheelhouse", type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "release/linux-server")
     args = parser.parse_args()
-    build(args.version, args.runtime_source, args.dist, args.manual, args.output)
+    if args.kind == "runtime":
+        if args.python_archive is None or args.wheelhouse is None or args.version or args.dist:
+            parser.error("runtime requires --python-archive and --wheelhouse")
+        directory, files = offline_runtime(args.python_archive, args.wheelhouse)
+        name = f"deveff-{directory}.tar.gz"
+    else:
+        if not args.version or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9]+)?", args.version):
+            parser.error("app and office require a version such as 0.1.0-rc3")
+        if args.python_archive or args.wheelhouse or (args.dist is not None) != (args.kind == "app"):
+            parser.error("app requires --dist; office needs only --version")
+        if args.kind == "app":
+            print(build_app(args.version, args.dist, args.output))
+            return
+        files = office_files()
+        name = f"deveff-{args.version}-office-extension.zip"
+
+    files["SHA256SUMS"] = checksum_manifest(files)
+    args.output.mkdir(parents=True, exist_ok=True)
+    destination = args.output / name
+    if args.kind == "runtime":
+        write_service(destination, directory, files)
+    else:
+        write_zip(destination, files)
+    print(destination)
 
 
 if __name__ == "__main__":

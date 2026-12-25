@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+release=$(CDPATH='' cd -- "$base/current" && pwd -P)
+if [ "$(dirname -- "$release")" != "$base/releases" ]; then
+    printf '%s\n' 'current must select a version under releases/.' >&2
+    exit 2
+fi
+export DEVEFF_STATE_DIR="$base"
+export DEVEFF_ENV_FILE="$base/config/deveff.env"
+export DEVEFF_PYTHON="$release/python/bin/python3.12"
+export PYTHONDONTWRITEBYTECODE=1
+unset PYTHONHOME PYTHONPATH
+runner="$release/scripts/deveff.sh"
+
+if [ "$#" -eq 1 ] && [ "$1" = restart ]; then
+    sh "$runner" stop
+    set -- start
+fi
+exec sh "$runner" "$@"

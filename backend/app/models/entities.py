@@ -210,6 +210,7 @@ class Requirement(Base):
     # Day-1 immutable plan baseline (first planned dates recorded, never overwritten)
     initial_planned_start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     initial_planned_test_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    actual_test_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     actual_release_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     local_schedule_override: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 

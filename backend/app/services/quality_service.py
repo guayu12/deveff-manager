@@ -3,7 +3,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
+from sqlalchemy import and_
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.constants import (
     DEV_DIFFICULTY_STALL_WORKDAYS,
@@ -92,18 +94,6 @@ def evaluate_stall_status(
             display_workdays,
         )
 
-    # Development overdue against planned_test_date
-    if (
-        req.current_stage == "development"
-        and req.planned_test_date is not None
-        and today > req.planned_test_date
-    ):
-        return (
-            True,
-            f"开发已超过计划提测日 {req.planned_test_date.isoformat()}",
-            display_workdays,
-        )
-
     threshold = get_stage_stall_threshold_workdays(req)
     if threshold is not None and raw_workdays > threshold:
         return (
@@ -158,6 +148,15 @@ def has_recent_repeat_reopen(
     return any(
         latest >= recency_cutoff and latest - earliest <= window
         for earliest, latest in zip(reopen_times, reopen_times[threshold - 1:], strict=False)
+    )
+
+
+def recent_reopen_event_filter(now: datetime) -> ColumnElement[bool]:
+    cutoff = now - timedelta(hours=REPEAT_REOPEN_RECENCY_HOURS + REPEAT_REOPEN_WINDOW_HOURS)
+    return and_(
+        RequirementStageEvent.event_type == "reopen",
+        RequirementStageEvent.occurred_at >= cutoff,
+        RequirementStageEvent.occurred_at <= now,
     )
 
 

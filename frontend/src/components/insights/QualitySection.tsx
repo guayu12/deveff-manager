@@ -18,8 +18,8 @@ function tagSummary(counts: ReworkTagCounts): string {
 }
 
 function heat(count: number): string {
-  if (count === 0) return 'bg-slate-50 text-slate-400';
-  return count === 1 ? 'bg-amber-100 text-amber-900' : 'bg-amber-300 text-amber-950';
+  if (count === 0) return 'bg-slate-50 text-ink-muted';
+  return count === 1 ? 'bg-warn-bg text-warn-ink' : 'bg-amber-300 text-warn-ink';
 }
 
 export function QualitySection({ quality }: { quality: InsightsQuality }) {
@@ -36,7 +36,7 @@ export function QualitySection({ quality }: { quality: InsightsQuality }) {
       <div className="space-y-1">
         <SubTitle>返工标签趋势（{tags.bucket_granularity === 'day' ? '按日' : '按周'}）</SubTitle>
         <div className="flex flex-wrap gap-2 text-xs">
-          {TAG_CODES.map((t) => <span key={t} className="rounded border border-slate-200 px-2 py-0.5">{TAG_LABELS[t]}：{tags.counts[t]}</span>)}
+          {TAG_CODES.map((t) => <span key={t} className="rounded border border-edge px-2 py-0.5">{TAG_LABELS[t]}：{tags.counts[t]}</span>)}
         </div>
         <DataTable caption="返工标签趋势热力矩阵" head={['时间桶', ...TAG_CODES.map((t) => TAG_LABELS[t])]}>
           {tags.trend.map((b) => (
@@ -148,7 +148,7 @@ export function QualitySection({ quality }: { quality: InsightsQuality }) {
                 {b.defects.total === 0 ? '—' : (
                   <>
                     共 {b.defects.total}（未闭环 {b.defects.open_count} / 线上逃逸 {b.defects.prod_escaped_count} / 热修 {b.defects.hotfix_count}）
-                    {b.defects.highlights.map((h, i) => <div key={i} className="text-[11px] text-slate-500">{h}</div>)}
+                    {b.defects.highlights.map((h, i) => <div key={i} className="text-[11px] text-ink-muted">{h}</div>)}
                   </>
                 )}
               </Cell>

@@ -2,7 +2,11 @@ import { useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
-  Ban,
+  Pause,
+  Check,
+  LockKeyhole,
+  ArrowRight,
+  Circle,
   Bug,
   Clock,
   GitPullRequestDraft,
@@ -31,14 +35,15 @@ interface VersionHealthGridProps {
   versionChangeError?: string;
 }
 
-const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
-  planning: { label: '规划澄清', cls: 'bg-slate-100 text-slate-700' },
-  active: { label: '主力开发', cls: 'bg-sky-50 text-sky-700' },
-  frozen: { label: '封板验收', cls: 'bg-amber-50 text-amber-800' },
-  released: { label: '已发布', cls: 'bg-emerald-50 text-emerald-700' },
+const STATUS_BADGE = {
+  planning: { label: '计划中', cls: 'state-neutral', Icon: Circle },
+  active: { label: '推进中', cls: 'state-info', Icon: ArrowRight },
+  frozen: { label: '封板', cls: 'state-neutral', Icon: LockKeyhole },
+  released: { label: '已发布', cls: 'state-neutral', Icon: Check },
 };
 
-const actionStyle = 'rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-700 disabled:opacity-50';
+
+const actionStyle = 'rounded-md border border-edge px-2 py-1 text-xs text-slate-700 disabled:opacity-50';
 
 function VersionScheduleEditor({ version, save, busy }: {
   version: VersionHealthSummary;
@@ -47,7 +52,7 @@ function VersionScheduleEditor({ version, save, busy }: {
 }) {
   const [draft, setDraft] = useState<{ freeze: string; release: string; updatedAt: string }>();
   return draft ? (
-    <form className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2 sm:grid-cols-2"
+    <form className="grid gap-2 rounded-lg border border-edge bg-slate-50 p-2 sm:grid-cols-2"
       aria-label={`编辑 ${version.code} 排期`}
       onSubmit={async (event) => {
         event.preventDefault();
@@ -66,12 +71,12 @@ function VersionScheduleEditor({ version, save, busy }: {
     >
       <label className="flex flex-col gap-1 text-xs">计划封板日
         <input type="date" value={draft.freeze} disabled={busy}
-          className="rounded border border-slate-300 bg-white p-1.5"
+          className="rounded border border-control bg-white p-1.5"
           onChange={(event) => setDraft({ ...draft, freeze: event.target.value })} />
       </label>
       <label className="flex flex-col gap-1 text-xs">计划上线日
         <input type="date" value={draft.release} disabled={busy}
-          className="rounded border border-slate-300 bg-white p-1.5"
+          className="rounded border border-control bg-white p-1.5"
           onChange={(event) => setDraft({ ...draft, release: event.target.value })} />
       </label>
       <div className="flex gap-2 sm:col-span-2">
@@ -101,51 +106,42 @@ function VersionCard({
   selected: boolean;
   onSelect: () => void;
 }) {
-  const statusInfo = STATUS_BADGE[version.status] ?? {
-    label: version.status,
-    cls: 'bg-slate-100 text-slate-700',
-  };
+  const { label, cls, Icon } = STATUS_BADGE[version.status];
 
   return (
     <button
       type="button"
       onClick={onSelect}
       aria-pressed={selected}
-      className={`group flex w-full flex-col rounded-xl border p-4 text-left transition ${
-        version.defect_redline_triggered
-          ? 'border-rose-300 bg-rose-50/40 hover:border-rose-400'
-          : selected
-            ? 'border-slate-900 bg-white ring-2 ring-slate-900/10'
-            : 'border-slate-200 bg-white hover:border-slate-300'
+      className={`group flex w-full flex-col rounded-xl border bg-white p-4 text-left transition ${
+        selected ? 'border-action ring-2 ring-action/15' : 'border-edge hover:border-control'
       }`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-mono text-sm font-semibold text-slate-900">{version.code}</span>
-            <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${statusInfo.cls}`}>
-              {statusInfo.label}
+            <span className="font-mono text-sm font-semibold text-ink">{version.code}</span>
+            <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${cls}`}>
+              <Icon className="h-3 w-3" aria-hidden="true" />{label}
             </span>
             <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
               {VERSION_KIND_LABELS[version.version_kind]}
             </span>
           </div>
-          <p className="mt-0.5 truncate text-xs text-slate-600">{version.name}</p>
+          <p className="mt-0.5 truncate text-xs text-ink-muted">{version.name}</p>
         </div>
         <div className="text-right tabular-nums">
-          <div className="text-sm font-semibold text-slate-900">
+          <div className="text-sm font-semibold text-ink">
             在途 {version.in_flight_requirements ?? version.total_requirements - version.uat_passed_count} / 总计 {version.total_requirements}
           </div>
-          <div className="text-[11px] text-slate-500">阶段估算 {version.completion_pct}%</div>
+          <div className="text-[11px] text-ink-muted">阶段估算 {version.completion_pct}%</div>
         </div>
       </div>
 
       {/* Progress bar */}
       <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
         <div
-          className={`h-full rounded-full transition-all ${
-            version.defect_redline_triggered ? 'bg-rose-500' : 'bg-slate-800'
-          }`}
+          className="h-full rounded-full bg-plan-mark transition-all"
           style={{ width: `${Math.min(100, Math.max(4, version.completion_pct))}%` }}
         />
       </div>
@@ -156,45 +152,45 @@ function VersionCard({
             <div className="text-xs font-semibold text-slate-800">
               {version.stage_counts[stage] ?? 0}
             </div>
-            <div className="truncate text-[10px] text-slate-500">{STAGE_LABELS[stage]}</div>
+            <div className="truncate text-[10px] text-ink-muted">{STAGE_LABELS[stage]}</div>
           </div>
         ))}
       </div>
 
       {/* Key dates + severity-first defect/blocker/UAT health footer */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-600 tabular-nums">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-ink-muted tabular-nums">
         <span>
           封板 {version.planned_freeze_date ?? '--'} · 上线 {version.planned_release_date ?? '--'}
         </span>
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1">
-            <Bug className="h-3 w-3 text-slate-400" aria-hidden="true" />
+            <Bug className="h-3 w-3 text-ink-muted" aria-hidden="true" />
             未闭环 <strong>{version.open_defects}</strong>
             {version.p0_p1_open_defects > 0 && version.version_kind !== 'closed_backlog' && (
-              <span className="font-semibold text-rose-700">
+              <span className="font-semibold text-risk-ink">
                 (P0/P1:{version.p0_p1_open_defects})
               </span>
             )}
           </span>
           {version.open_uat_support_count > 0 && (
-            <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-medium text-indigo-700">
+            <span className="rounded bg-info-bg px-1.5 py-0.5 font-medium text-indigo-700">
               UAT支持 {version.open_uat_support_count}
             </span>
           )}
           {version.blocked_count > 0 && (
             <span className="inline-flex items-center gap-0.5 text-slate-700">
-              <Ban className="h-3 w-3 text-slate-500" aria-hidden="true" />
+              <Pause className="h-3 w-3 text-ink-muted" aria-hidden="true" />
               阻塞 {version.blocked_count}
             </span>
           )}
           {version.reopen_total > 0 && version.version_kind !== 'closed_backlog' && (
-            <span className="inline-flex items-center gap-0.5 text-rose-700">
+            <span className="inline-flex items-center gap-0.5 text-warn-ink">
               <GitPullRequestDraft className="h-3 w-3" aria-hidden="true" />
               打回 {version.reopen_total}
             </span>
           )}
           {version.stalled_count > 0 && (
-            <span className="inline-flex items-center gap-0.5 text-amber-700">
+            <span className="inline-flex items-center gap-0.5 text-warn-ink">
               <Clock className="h-3 w-3" aria-hidden="true" />
               停滞 {version.stalled_count}
             </span>
@@ -203,7 +199,7 @@ function VersionCard({
       </div>
 
       {version.defect_redline_triggered && (
-        <div className="mt-2.5 flex items-center gap-1.5 rounded-lg bg-rose-100 px-2.5 py-1.5 text-xs font-medium text-rose-800">
+        <div className="mt-2.5 flex items-center gap-1.5 rounded-lg bg-risk-bg px-2.5 py-1.5 text-xs font-medium text-risk-ink">
           <AlertOctagon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>
             缺陷风险红灯：
@@ -232,7 +228,7 @@ export function VersionHealthGrid({
     return (
       <div
         role="alert"
-        className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+        className="rounded-xl border border-risk-mark bg-risk-bg px-4 py-3 text-xs text-risk-ink"
       >
         加载版本健康摘要失败：{errorMessage ?? '请检查本地后端服务状态。'}
       </div>
@@ -269,11 +265,11 @@ export function VersionHealthGrid({
 
   return (
     <section aria-label="并行版本健康摘要" className="space-y-3">
-      {versionChangeError && <p role="alert" className="text-xs text-rose-700">{versionChangeError}</p>}
+      {versionChangeError && <p role="alert" className="text-xs text-risk-ink">{versionChangeError}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Layers className="h-4 w-4 text-slate-600" aria-hidden="true" />
-          <h2 className="text-sm font-semibold text-slate-900">
+          <Layers className="h-4 w-4 text-ink-muted" aria-hidden="true" />
+          <h2 className="text-sm font-semibold text-ink">
             并行月版本 {summary.active_unreleased_monthly_versions} / {summary.parallel_version_limit}
           </h2>
           {selectedVersionId !== null && (
@@ -287,19 +283,19 @@ export function VersionHealthGrid({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 tabular-nums">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted tabular-nums">
           <span>
-            在途需求 <strong className="text-slate-900">{summary.overall_requirements_active}</strong>
+            在途需求 <strong className="text-ink">{summary.overall_requirements_active}</strong>
           </span>
           <span>
             高优缺陷 P0/P1{' '}
-            <strong className="text-rose-700">{summary.overall_open_p0_p1_defects ?? 0}</strong>
+            <strong className="text-risk-ink">{summary.overall_open_p0_p1_defects ?? 0}</strong>
           </span>
           <span>
             外部阻塞 <strong className="text-slate-800">{summary.overall_blocked_count ?? 0}</strong>
           </span>
           <span>
-            工作日停滞 <strong className="text-amber-700">{summary.overall_stalled_count}</strong>
+            工作日停滞 <strong className="text-warn-ink">{summary.overall_stalled_count}</strong>
           </span>
           <span>
             待处理 UAT 支持{' '}
@@ -311,7 +307,7 @@ export function VersionHealthGrid({
       {summary.parallel_version_limit_exceeded && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900"
+          className="flex items-center gap-2 rounded-xl border border-amber-300 bg-warn-bg px-4 py-2.5 text-xs font-medium text-warn-ink"
         >
           <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
           <span>
@@ -321,7 +317,7 @@ export function VersionHealthGrid({
       )}
 
       {summary.unreleased_versions.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-8 text-center text-sm text-slate-500">
+        <div className="rounded-xl border border-dashed border-control bg-white px-6 py-8 text-center text-sm text-ink-muted">
           当前没有未发布版本。
         </div>
       ) : null}
@@ -331,7 +327,7 @@ export function VersionHealthGrid({
         </div>
       )}
       {backlogVersions.length > 0 && (
-        <details className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-600">
+        <details className="rounded-lg border border-edge bg-slate-50 px-3 py-2 text-ink-muted">
           <summary className="cursor-pointer text-xs font-medium">
             关闭搁置版本（{backlogVersions.length}）
           </summary>
@@ -341,7 +337,7 @@ export function VersionHealthGrid({
         </details>
       )}
       {!!summary.released_versions?.length && (
-        <details className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+        <details className="rounded-lg border border-edge bg-slate-50 px-3 py-2 text-sm">
           <summary className="cursor-pointer font-medium">已发布版本（{summary.released_versions.length}）</summary>
           <ul className="mt-2 space-y-1">
             {summary.released_versions.map((version) => (
@@ -349,7 +345,7 @@ export function VersionHealthGrid({
                 <span>{version.code} · {version.name}</span>
                 {onChangeVersionStatus && <button type="button" disabled={versionChangePending}
                   aria-label={`恢复进行中 ${version.code}`}
-                  className="rounded-md border border-slate-200 px-2 py-1 text-xs"
+                  className="rounded-md border border-edge px-2 py-1 text-xs"
                   onClick={() => onChangeVersionStatus(version, 'active')}>恢复进行中</button>}
               </li>
             ))}

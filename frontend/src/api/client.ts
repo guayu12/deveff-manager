@@ -247,9 +247,10 @@ export const api = {
     return requestJson<WorkbenchWorkloadResponse>(`/workbench/workload${qs ? `?${qs}` : ''}`);
   },
 
-  getWorkbenchSchedule: (weeks = 4, versionId?: number | null) => {
+  getWorkbenchSchedule: (weeks = 4, versionId?: number | null, startDate?: string | null) => {
     const query = new URLSearchParams({ weeks: String(weeks) });
     if (versionId) query.set('version_id', String(versionId));
+    if (startDate) query.set('start_date', startDate);
     return requestJson<WorkbenchScheduleResponse>(`/workbench/schedule?${query.toString()}`);
   },
 

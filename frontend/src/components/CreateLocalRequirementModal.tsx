@@ -4,7 +4,7 @@ import { DIFFICULTY_META, STAGE_LABELS, STAGE_ORDER, type DeveloperBrief, type D
 import { VersionReleaseNote } from './VersionReleaseNote';
 import { WorkbenchDialog } from './WorkbenchDialog';
 
-const fieldStyle = 'flex flex-col gap-1 text-sm [&>input]:rounded [&>input]:border [&>input]:border-slate-300 [&>input]:px-2 [&>input]:py-1.5 [&>select]:rounded [&>select]:border [&>select]:border-slate-300 [&>select]:p-1.5';
+const fieldStyle = 'flex flex-col gap-1 text-sm [&>input]:rounded [&>input]:border [&>input]:border-control [&>input]:px-2 [&>input]:py-1.5 [&>select]:rounded [&>select]:border [&>select]:border-control [&>select]:p-1.5';
 
 export function CreateLocalRequirementModal({ developers, onClose, onCreated }: {
   developers: DeveloperBrief[];
@@ -44,7 +44,7 @@ export function CreateLocalRequirementModal({ developers, onClose, onCreated }: 
   return (
     <WorkbenchDialog title="新建本地任务" onClose={onClose} closeDisabled={create.isPending || createVersion.isPending}>
       {versionNotice && <p role="status" className="text-sm text-slate-700">{versionNotice}</p>}
-      {error && <p role="alert" className="text-sm text-rose-700">{error.message}</p>}
+      {error && <p role="alert" className="text-sm text-risk-ink">{error.message}</p>}
       <form className="space-y-4" onSubmit={handleSubmit}>
         <label className={fieldStyle}>任务标题<input required maxLength={255} name="title" /></label>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -75,12 +75,12 @@ export function CreateLocalRequirementModal({ developers, onClose, onCreated }: 
         <button type="button" aria-expanded={creatingVersion} onClick={() => setCreatingVersion(!creatingVersion)}
           className="text-sm font-medium text-sky-800">新建版本</button>
         {creatingVersion && (
-          <fieldset className="grid gap-2 rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
+          <fieldset className="grid gap-2 rounded-lg border border-edge p-3 sm:grid-cols-2">
             <legend className="text-sm">版本信息</legend>
             <label className={fieldStyle}>版本编号<input value={code} onChange={(e) => setCode(e.target.value)} maxLength={64} /></label>
             <label className={fieldStyle}>版本名称<input value={name} onChange={(e) => setName(e.target.value)} maxLength={128} /></label>
             <button type="button" disabled={!code.trim() || !name.trim() || createVersion.isPending}
-              className="rounded border border-slate-300 p-1.5 text-sm disabled:opacity-50"
+              className="rounded border border-control p-1.5 text-sm disabled:opacity-50"
               onClick={() => createVersion.mutate({ code: code.trim(), name: name.trim() }, {
                 onSuccess: (entry) => {
                   const unavailable = entry.status === 'released' || entry.version_kind === 'closed_backlog';
@@ -99,7 +99,7 @@ export function CreateLocalRequirementModal({ developers, onClose, onCreated }: 
         </div>
         <VersionReleaseNote code={selectedVersion?.code} date={selectedVersion?.planned_release_date} />
         <button type="submit" disabled={create.isPending || createVersion.isPending}
-          className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
+          className="rounded-lg bg-action hover:bg-action-hover active:bg-action-pressed px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
           {create.isPending ? '创建中…' : '创建本地任务'}
         </button>
       </form>

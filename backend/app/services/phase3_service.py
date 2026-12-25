@@ -298,7 +298,9 @@ def render_calibration_markdown(overview: CalibrationOverviewResponse) -> Insigh
         "",
         f"北京时间 {f.start_date} 至 {f.end_date} · {_text(version)} · "
         "当前主责归属，完成按真实进入事件去重。",
-        "未评估需求不折算权重。一次通过指周期内无打回且无返工标签。提测和交付按历史首次进入计算。",
+        "未评估需求不折算权重。一次通过指周期内无打回且无返工标签。",
+        "提测按已记录的首次实际提测统计，以北京时间归期，缺计划的样本不计入按期率。"
+        "交付沿用首次进入完成的事件。",
         "",
         "## 复杂度加权交付",
         "",
@@ -353,8 +355,8 @@ def render_calibration_markdown(overview: CalibrationOverviewResponse) -> Insigh
             "",
             "## 交付节奏与可预测性",
             "",
-            "| 对照 | 按时 / 有效样本 | 按时率 | 缺日期 |",
-            "|---|---|---|---|",
+            "| 对照 | 总体 | 按时 / 有效样本 | 按时率 | 缺日期 |",
+            "|---|---|---|---|---|",
         ]
     )
     for label, stat in [
@@ -363,7 +365,7 @@ def render_calibration_markdown(overview: CalibrationOverviewResponse) -> Insigh
         ("交付与版本计划", p.release_vs_version_plan),
     ]:
         lines.append(
-            f"| {label} | {stat.on_time_count} / {stat.sample_count} | "
+            f"| {label} | {stat.population_count} | {stat.on_time_count} / {stat.sample_count} | "
             f"{_pct(stat.on_time_rate, empty)} | {stat.missing_date_count} |"
         )
     lines.extend(

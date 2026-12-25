@@ -1,0 +1,6 @@
+{
+  "platform": "linux-aarch64",
+  "implementation": "cpython",
+  "python": "3.12.16",
+  "cpython_sha256": "377068f63325422b75679c9c1b3f9a73d5630ea545b289cfe4bc6b969dfd1c20"
+}

@@ -39,8 +39,8 @@ function Dashboard({ account, logout, changePassword, refresh }: {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
+    <div className="min-h-screen bg-canvas text-ink">
+      <header className="sticky top-0 z-30 border-b border-edge bg-white">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <span className="text-sm font-semibold">DevEff Manager</span>
           <nav aria-label="主视图导航" className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
@@ -54,11 +54,11 @@ function Dashboard({ account, logout, changePassword, refresh }: {
             ))}
           </nav>
           <details className="relative">
-            <summary aria-label="个人菜单" className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 px-3 py-1.5 text-sm">
+            <summary aria-label="个人菜单" className="flex cursor-pointer items-center gap-1.5 rounded-md border border-edge px-3 py-1.5 text-sm">
               <UserRound size={14} aria-hidden />
               {account.username} · {manager ? '管理员' : '成员'}
             </summary>
-            <div className="absolute right-0 mt-1 grid min-w-32 gap-1 rounded-md border border-slate-200 bg-white p-2 text-left text-sm shadow-md">
+            <div className="absolute right-0 mt-1 grid min-w-32 gap-1 rounded-md border border-edge bg-white p-2 text-left text-sm shadow-md">
               <button type="button" onClick={event => {
                 event.currentTarget.closest('details')?.removeAttribute('open');
                 setView('password');

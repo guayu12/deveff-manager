@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.constants import (
+    DEV_CAPACITY_RELEASED_STAGES,
     DIFFICULTY_WEIGHTS,
     STAGE_INDEX,
     VALID_VERSION_STATUSES,
@@ -100,6 +101,20 @@ def latest_local_stage_time(db: Session, req: Requirement) -> datetime:
     )
 
 
+def read_uat_returns(db: Session, requirement_ids: Sequence[int]) -> set[int]:
+    if not requirement_ids:
+        return set()
+    event = RequirementStageEvent
+    return set(db.scalars(
+        select(event.requirement_id).distinct().where(
+            event.requirement_id.in_(requirement_ids),
+            event.event_type == "reopen",
+            event.from_stage.in_(DEV_CAPACITY_RELEASED_STAGES),
+            event.to_stage.not_in(DEV_CAPACITY_RELEASED_STAGES),
+        )
+    ))
+
+
 def apply_stage_transition(
     db: Session,
     req: Requirement,
@@ -117,6 +132,7 @@ def apply_stage_transition(
     source_observation: str | None = None,
     source_evidence: str | None = None,
     treat_as_correction: bool = False,
+    record_actual_test: bool = True,
 ) -> tuple[bool, bool]:
     """Append stage transition event(s) without ever updating or deleting historical rows.
 
@@ -134,6 +150,26 @@ def apply_stage_transition(
         note = "神兵动态时间作为证据保留，本地阶段按确认时间生效。"
 
     was_reopen = kind == "reopen" and not (baseline_import or treat_as_correction)
+    if (
+        record_actual_test
+        and req.actual_test_at is None
+        and new_stage == "uat_test"
+        and kind == "forward"
+        and not (baseline_import or treat_as_correction)
+        and data_confidence in ("confirmed", "high")
+        and (
+            source == "manual"
+            or (
+                source == "shenbing_diff"
+                and occurred_at is not None
+                and source_occurred_at is not None
+                and ensure_utc(occurred_at) == ensure_utc(source_occurred_at) == occ_ts < obs_ts
+            )
+        )
+        and not read_uat_returns(db, [req.id])
+    ):
+        req.actual_test_at = occ_ts
+
     if baseline_import or treat_as_correction:
         db.add(RequirementStageEvent(
             requirement_id=req.id, from_stage=old_stage, to_stage=new_stage, raw_stage=raw_stage,

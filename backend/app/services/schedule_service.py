@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import cast
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.constants import (
@@ -19,13 +19,18 @@ from app.schemas import (
     DeveloperBrief,
     DeveloperScheduleRow,
     ScheduleBarItem,
+    ScheduleFirstTestItem,
     ScheduleVersionMeta,
     UnscheduledRequirementItem,
     WorkbenchScheduleResponse,
 )
-from app.services.quality_service import has_recent_repeat_reopen, is_requirement_stalled
-
-VERSION_COLOR_KEYS: tuple[str, ...] = ("sky", "violet", "emerald", "amber", "rose")
+from app.services.quality_service import (
+    has_recent_repeat_reopen,
+    is_requirement_stalled,
+    recent_reopen_event_filter,
+)
+from app.services.stage_diff_service import read_uat_returns
+from app.services.test_schedule_service import evaluate_test_schedule
 
 
 def build_workbench_schedule(
@@ -53,18 +58,14 @@ def build_workbench_schedule(
             .order_by(Version.planned_release_date.asc(), Version.code.asc())
         )
     )
-    color_by_version_id: dict[int, str] = {}
     version_metas: list[ScheduleVersionMeta] = []
-    for idx, ver in enumerate(versions):
-        color = VERSION_COLOR_KEYS[idx % len(VERSION_COLOR_KEYS)]
-        color_by_version_id[ver.id] = color
+    for ver in versions:
         version_metas.append(
             ScheduleVersionMeta(
                 id=ver.id,
                 code=ver.code,
                 name=ver.name,
                 status=cast(VersionStatus, ver.status),
-                color_key=color,
                 planned_freeze_date=ver.planned_freeze_date,
                 planned_release_date=ver.planned_release_date,
             )
@@ -82,7 +83,6 @@ def build_workbench_schedule(
         .outerjoin(Version, Requirement.version_id == Version.id)
         .where(
             Requirement.is_archived.is_(False),
-            Requirement.current_stage != "completed",
             (Requirement.version_id.is_(None))
             | (
                 Version.status.in_(UNRELEASED_VERSION_STATUSES)
@@ -92,146 +92,137 @@ def build_workbench_schedule(
     )
     if version_id is not None:
         req_query = req_query.where(Requirement.version_id == version_id)
-    requirements = db.scalars(
-        req_query.where(Requirement.current_stage.not_in(DEV_CAPACITY_RELEASED_STAGES))
-        .options(selectinload(Requirement.version), selectinload(Requirement.stage_events))
-        .order_by(Requirement.planned_start_date.asc(), Requirement.external_id.asc())
-    )
-    released_query = (
-        req_query.with_only_columns(Requirement.owner_id, func.count())
-        .where(
-            Requirement.current_stage.in_(DEV_CAPACITY_RELEASED_STAGES),
-            Requirement.version_id.is_not(None),
-        )
-        .group_by(Requirement.owner_id)
-    )
-    released_by_owner = {owner_id: count for owner_id, count in db.execute(released_query)}
-
-    reqs_by_owner: dict[int, list[Requirement]] = {dev.id: [] for dev in developers}
+    requirements = list(db.scalars(
+        req_query.options(
+            selectinload(Requirement.version),
+            selectinload(Requirement.stage_events.and_(recent_reopen_event_filter(ref_now))),
+        ).order_by(Requirement.planned_start_date.asc(), Requirement.external_id.asc())
+    ))
+    returned_ids = read_uat_returns(db, [
+        req.id for req in requirements if req.current_stage not in DEV_CAPACITY_RELEASED_STAGES
+    ])
+    reqs_by_owner: dict[int | None, list[Requirement]] = {dev.id: [] for dev in developers}
+    reqs_by_owner[None] = []
     for req in requirements:
         if req.owner_id in reqs_by_owner:
             reqs_by_owner[req.owner_id].append(req)
 
     rows: list[DeveloperScheduleRow] = []
-    for dev in developers:
-        dev_reqs = reqs_by_owner.get(dev.id, [])
-        released_to_uat_count = released_by_owner.get(dev.id, 0)
+    for dev in [*developers, None]:
+        dev_reqs = reqs_by_owner[dev.id if dev else None]
         raw_bars: list[ScheduleBarItem] = []
+        planned_bars: list[ScheduleBarItem] = []
         unscheduled: list[UnscheduledRequirementItem] = []
+        first_tests: list[ScheduleFirstTestItem] = []
+        released_to_uat_count = 0
+        spanning_version_ids: set[int] = set()
 
         for req in dev_reqs:
-            # NEVER fabricate fake 7-day bars for undated requirements!
+            status = evaluate_test_schedule(
+                req, today=today, returned_from_uat=req.id in returned_ids,
+            )
             bar_start = req.planned_start_date
             inherited_end = req.version.planned_freeze_date if req.version else None
             bar_end = req.planned_test_date or inherited_end
             is_inherited = req.planned_test_date is None and inherited_end is not None
-
-            if bar_start is None or bar_end is None:
-                unscheduled.append(
-                    UnscheduledRequirementItem(
-                        requirement_id=req.id,
-                        external_id=req.external_id,
-                        title=req.title,
-                        version_id=req.version_id,
-                        version_code=req.version.code if req.version else None,
-                        current_stage=cast(StageName, req.current_stage),
-                        difficulty=cast(DifficultyTier, req.difficulty)
-                        if req.difficulty is not None
-                        else None,
-                        reason="缺少计划开始日期" if bar_start is None else "缺少计划提测日期",
-                    )
-                )
-                continue
-
-            if bar_end < bar_start:
-                unscheduled.append(
-                    UnscheduledRequirementItem(
-                        requirement_id=req.id,
-                        external_id=req.external_id,
-                        title=req.title,
-                        version_id=req.version_id,
-                        version_code=req.version.code if req.version else None,
-                        current_stage=cast(StageName, req.current_stage),
-                        difficulty=cast(DifficultyTier, req.difficulty)
-                        if req.difficulty is not None
-                        else None,
-                        reason="排期异常（计划提测早于开始日期）",
-                    )
-                )
-                continue
-
-            # Skip bars completely outside the requested schedule window
-            if bar_end < window_start or bar_start > window_end:
-                continue
-
-            color_key = (
-                color_by_version_id.get(req.version_id, "slate")
-                if req.version_id is not None
-                else "slate"
+            version_code = req.version.code if req.version else None
+            segment_visible = (
+                status.segment_start is not None and status.segment_end is not None
+                and status.segment_start <= window_end and status.segment_end >= window_start
             )
-            raw_bars.append(
-                ScheduleBarItem(
-                    requirement_id=req.id,
-                    external_id=req.external_id,
-                    title=req.title,
-                    version_id=req.version_id,
-                    version_code=req.version.code if req.version else None,
-                    color_key=color_key,
+            actual = status.actual_date
+            planned = status.planned_date
+            if actual and (window_start <= actual <= window_end or segment_visible):
+                first_end = min(planned, actual) if planned else None
+                first_tests.append(ScheduleFirstTestItem(
+                    requirement_id=req.id, external_id=req.external_id, title=req.title,
+                    version_code=version_code, current_stage=cast(StageName, req.current_stage),
+                    test_schedule=status, first_plan_start=bar_start, first_plan_end=first_end,
+                ))
+
+            if req.current_stage in DEV_CAPACITY_RELEASED_STAGES:
+                if dev and req.version_id is not None and req.current_stage != "completed":
+                    released_to_uat_count += 1
+                continue
+
+            if dev and req.version_id is not None:
+                spanning_version_ids.add(req.version_id)
+            if dev is None and status.status == "pending" and planned is None:
+                continue
+            if bar_start is None or bar_end is None or bar_end < bar_start:
+                if bar_start is None:
+                    reason = "缺少计划开始日期"
+                elif bar_end is None:
+                    reason = "缺少计划提测日期"
+                else:
+                    reason = "排期异常（计划提测早于开始日期）"
+                unscheduled.append(UnscheduledRequirementItem(
+                    requirement_id=req.id, external_id=req.external_id, title=req.title,
+                    version_id=req.version_id, version_code=version_code,
                     current_stage=cast(StageName, req.current_stage),
-                    difficulty=cast(DifficultyTier, req.difficulty)
-                    if req.difficulty is not None
-                    else None,
-                    xl_split_warning=req.xl_split_warning,
-                    is_stalled=is_requirement_stalled(req, now=ref_now),
-                    is_blocked=req.is_blocked,
-                    reopen_count=req.reopen_count,
-                    repeat_reopen_review=has_recent_repeat_reopen(req.stage_events, as_of=ref_now),
-                    start_date=bar_start,
-                    test_date=req.planned_test_date,
-                    end_date=bar_end,
-                    release_date=req.version_planned_release_date,
-                    is_date_inherited=is_inherited,
-                    has_overlap_conflict=False,
-                )
+                    difficulty=cast(DifficultyTier | None, req.difficulty),
+                    reason=reason, test_schedule=status,
+                ))
+                continue
+
+            plan_visible = bar_start <= window_end and bar_end >= window_start
+            if not plan_visible and not (status.is_alert and segment_visible):
+                continue
+            bar = ScheduleBarItem(
+                requirement_id=req.id, external_id=req.external_id, title=req.title,
+                version_id=req.version_id, version_code=version_code,
+                current_stage=cast(StageName, req.current_stage),
+                difficulty=cast(DifficultyTier | None, req.difficulty),
+                xl_split_warning=req.xl_split_warning,
+                is_stalled=is_requirement_stalled(req, now=ref_now),
+                is_blocked=req.is_blocked,
+                reopen_count=req.reopen_count,
+                repeat_reopen_review=has_recent_repeat_reopen(req.stage_events, as_of=ref_now),
+                start_date=bar_start,
+                test_date=req.planned_test_date,
+                end_date=bar_end,
+                release_date=req.version_planned_release_date,
+                is_date_inherited=is_inherited,
+                has_overlap_conflict=False,
+                test_schedule=status,
             )
+            raw_bars.append(bar)
+            if plan_visible:
+                planned_bars.append(bar)
 
-        # Detect overlapping real date spans belonging to different versions for the same developer
         conflict_pairs_set: set[str] = set()
-        for i in range(len(raw_bars)):
-            for j in range(i + 1, len(raw_bars)):
-                a = raw_bars[i]
-                b = raw_bars[j]
-                if (
-                    a.version_id is not None
-                    and b.version_id is not None
-                    and a.version_id != b.version_id
-                    and a.start_date <= b.end_date
-                    and b.start_date <= a.end_date
-                ):
-                    a.has_overlap_conflict = True
-                    b.has_overlap_conflict = True
-                    pair = " × ".join(sorted([a.version_code or "", b.version_code or ""]))
-                    conflict_pairs_set.add(pair)
+        if dev:
+            for i, first in enumerate(planned_bars):
+                for second in planned_bars[i + 1:]:
+                    if (
+                        first.version_id is not None
+                        and second.version_id is not None
+                        and first.version_id != second.version_id
+                        and first.start_date <= second.end_date
+                        and second.start_date <= first.end_date
+                    ):
+                        first.has_overlap_conflict = True
+                        second.has_overlap_conflict = True
+                        conflict_pairs_set.add(" × ".join(sorted(
+                            [first.version_code or "", second.version_code or ""],
+                        )))
 
-        if version_id is not None and not (raw_bars or unscheduled or released_to_uat_count):
+        if (version_id is not None or dev is None) and not (
+            raw_bars or unscheduled or first_tests or released_to_uat_count
+        ):
             continue
 
-        spanning_versions = len(
-            {
-                r.version_id
-                for r in dev_reqs
-                if r.version_id is not None
-            }
-        )
         rows.append(
             DeveloperScheduleRow(
-                developer=DeveloperBrief.model_validate(dev),
-                spanning_version_count=spanning_versions,
+                developer=DeveloperBrief.model_validate(dev) if dev else None,
+                spanning_version_count=len(spanning_version_ids),
                 released_to_uat_count=released_to_uat_count,
                 has_parallel_version_conflict=bool(conflict_pairs_set),
                 conflict_pairs=sorted(conflict_pairs_set),
                 bars=raw_bars,
+                scheduled_count=len(planned_bars),
                 unscheduled_items=unscheduled,
+                first_tests=first_tests,
             )
         )
 

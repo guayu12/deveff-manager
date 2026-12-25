@@ -25,6 +25,10 @@ export DEVEFF_STATE_DIR="$(mktemp -d)"
 - 工作台展示最近同步尝试和最近成功。服务端接受已登记的扩展推送，合并由管理员确认。阶段事件保留历史。扩展安装及现场集成随对应阶段交付。
 - 个人工作负荷卡仅展示当前动手、跨版本和协作负荷。个人底稿仅供一对一校准。问卷按维度达到五份才展示聚合和建议。
 
+## Linux 发布和运维
+
+常规发布交付应用 ZIP，复用匹配的 Linux aarch64 共享环境。新装或依赖变化时单独准备离线环境，办公室扩展独立交付。部署账号可在实例根目录直接执行 `./deveff start|stop|restart|status|backup-db`。分包构建、目录、迁移与回退见[运行与发布手册](docs/linux-runtime.md)。
+
 ## 开发和文档
 
 执行 `make lint`、`make test`、`make build`。后端测试各用临时 SQLite 库，前端测试使用合成数据。

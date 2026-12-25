@@ -35,9 +35,11 @@ from app.shenbing.records import ScrapedRequirement
 STAMP = datetime(2026, 12, 17, 10, tzinfo=UTC)
 
 
-def _update(db: Session, *items: ScrapedRequirement, full: bool = True) -> None:
+def _update(
+    db: Session, *items: ScrapedRequirement, full: bool = True, synced_at: datetime = STAMP,
+) -> None:
     upsert_mirror_ledger(
-        db, items, sync_run_id=None, synced_at=STAMP, can_mark_missing=full, project_scope="p1",
+        db, items, sync_run_id=None, synced_at=synced_at, can_mark_missing=full, project_scope="p1",
     )
     reconcile_mirror_with_workbench(db)
     db.commit()
@@ -248,6 +250,114 @@ def test_batch_import_ignoring_and_unknown_stage_are_atomic(
     assert len(client.get("/api/v1/mirror-items?linked_status=ignored").json()) == 1
 
 
+def test_link_and_explicit_adoption_record_one_trusted_first_test_per_requirement(
+    db_session: Session, client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created_at = STAMP - timedelta(hours=3)
+    confirmed_at = STAMP + timedelta(minutes=10)
+    source_at = STAMP - timedelta(minutes=20)
+    monkeypatch.setattr(mirror_merge_service, "utcnow", lambda: created_at)
+    version = Version(code="1.63.0", name="可信首提合成版本", status="active")
+    db_session.add(version)
+    db_session.commit()
+    codes = ("#1631", "#1632", "#1633", "#1634")
+    plan = "2026-12-17"
+    sources = [
+        ScrapedRequirement(code, f"来源样本 {code}", "development", stage_raw="研发中")
+        for code in codes
+    ]
+    initial = {}
+    for code in codes:
+        response = client.post("/api/v1/requirements", json={
+            "title": f"本地样本 {code}", "current_stage": "development",
+            "version_id": version.id, "planned_test_date": plan,
+        })
+        assert response.status_code == 201, response.text
+        initial[code] = response.json()
+        assert initial[code]["row_version"] == 1
+    _update(db_session, *sources, synced_at=STAMP - timedelta(hours=1))
+    handoffs = [
+        replace(item, stage="uat_test", stage_raw="UAT测试中", activity_logs=(
+            [{"from_stage": "development", "to_stage": "uat_test",
+              "occurred_at": source_at.isoformat()}] if item.external_id != "#1634" else None
+        ))
+        for item in sources
+    ]
+    _update(db_session, *handoffs)
+    monkeypatch.setattr(mirror_merge_service, "utcnow", lambda: confirmed_at)
+
+    def timeline(code: str) -> dict:
+        response = client.get(f"/api/v1/requirements/{initial[code]['id']}/timeline")
+        assert response.status_code == 200
+        return response.json()
+
+    rows = {row["mirror"]["external_id"]: row for row in _queue(client)}
+    local = initial["#1631"]
+    mirror = rows["#1631"]["mirror"]
+    direct = client.post(f"/api/v1/requirements/{local['id']}/link-shenbing", json={
+        "mirror_item_id": mirror["id"], "expected_mirror_signature": mirror["revision"],
+        "expected_row_version": local["row_version"], "apply_mirror_fields": ["current_stage"],
+    })
+    assert direct.status_code == 200, direct.text
+
+    for code in ("#1632", "#1633", "#1634"):
+        response = _resolve(
+            client, rows[code], "link_existing", target_requirement_id=initial[code]["id"],
+            expected_target_row_version=initial[code]["row_version"],
+            apply_fields=[] if code == "#1633" else ["current_stage"],
+        )
+        assert response.status_code == 200, response.text
+    linked_only = timeline("#1633")
+    assert linked_only["requirement"]["current_stage"] == "development"
+    assert linked_only["requirement"]["actual_test_at"] is None
+    assert linked_only["requirement"]["row_version"] == 2
+    assert [(event["event_type"], event["source"]) for event in linked_only["events"]] == [
+        ("enter", "manual"),
+    ]
+    refreshed, = _queue(client)
+    assert refreshed["mirror"]["external_id"] == "#1633"
+    assert refreshed["expected_local_row_version"] == 2
+    applied = _resolve(client, refreshed, "apply_mirror", selected_fields=["current_stage"])
+    assert applied.status_code == 200, applied.text
+    assert not _queue(client)
+
+    actual_stamp = "2026-12-17T09:40:00Z"
+    observed_stamp = "2026-12-17T10:10:00Z"
+    results = {}
+    for code in codes:
+        data = timeline(code)
+        req = data["requirement"]
+        results[code] = (req["actual_test_at"], req["test_schedule"]["status"])
+        assert req["row_version"] == (3 if code == "#1633" else 2)
+        assert (req["current_stage"], req["version_id"], req["planned_test_date"]) == (
+            "uat_test", version.id, plan,
+        )
+        initial_event, exit_event, enter_event = data["events"]
+        assert initial_event["source"] == "manual" and initial_event["to_stage"] == "development"
+        assert initial_event["occurred_at"] == "2026-12-17T07:00:00Z"
+        assert [exit_event["event_type"], enter_event["event_type"]] == ["exit", "enter"]
+        for event in (exit_event, enter_event):
+            assert (event["from_stage"], event["to_stage"], event["source"]) == (
+                "development", "uat_test", "shenbing_diff",
+            )
+            assert event["data_confidence"] == "confirmed"
+            assert event["observed_at"] == observed_stamp
+            assert event["occurred_at"] == (observed_stamp if code == "#1634" else actual_stamp)
+            assert event["source_occurred_at"] == (None if code == "#1634" else actual_stamp)
+    report = client.get("/api/v1/insights/overview", params={
+        "period": "custom", "start_date": "2026-12-01", "end_date": "2026-12-31",
+        "version_id": version.id,
+    })
+    assert report.status_code == 200
+    stat = report.json()["flow"]["predictability"]["test_vs_current_plan"]
+    counts = tuple(stat[key] for key in ("population_count", "sample_count", "on_time_count"))
+    assert results == {
+        "#1631": (actual_stamp, "on_time"), "#1632": (actual_stamp, "on_time"),
+        "#1633": (actual_stamp, "on_time"), "#1634": (None, "unrecorded"),
+    }, (results, counts)
+    assert counts == (3, 3, 3)
+
+
 def test_unmapped_item_can_link_without_applying_fields(
     db_session: Session, client: TestClient,
 ) -> None:
@@ -319,6 +429,7 @@ def test_old_and_future_dynamic_times_do_not_distort_stage_hours(
     assert after["development"] == before["development"] == 0.2
     assert evaluate_stall_status(req, now=confirmed) == (False, None, 0.0)
     assert req.reopen_count == 0
+    assert req.actual_test_at is None
 
 
 @pytest.mark.parametrize("action", ["import_as_new", "link_existing"])
@@ -1020,6 +1131,7 @@ def test_single_and_batch_accept_business_fields_when_activity_failed(
     assert result.json()["resolved_count"] == 2
     assert _queue(client) == []
     db_session.expire_all()
+    assert all(req.actual_test_at is None for req in db_session.scalars(select(Requirement)))
     assert {
         (req.external_id, req.current_stage, req.version.code)
         for req in db_session.scalars(select(Requirement))
@@ -1128,11 +1240,13 @@ def test_batch_adopts_mirror_fields_and_preserves_identifiers(
 ) -> None:
     local_start, local_test = date(2026, 12, 5), date(2026, 12, 10)
     source_start, source_test = date(2026, 12, 8), date(2026, 12, 12)
+    actual = STAMP - timedelta(minutes=20)
     sources = [
         ScrapedRequirement(
             f"#82{index}", f"需求 {index}", "uat_test", version_code="2026.12.0",
             owner_account=f"developer-{index}", owner_name=f"主开发 {index}",
             estimation=estimation, planned_start_date=source_start, planned_test_date=test_date,
+            activity_logs=[{"to_stage": "uat_test", "occurred_at": actual.isoformat()}],
         )
         for index, (estimation, test_date) in enumerate([
             ("11", source_test), ("3", source_test), ("2", local_start),
@@ -1140,6 +1254,7 @@ def test_batch_adopts_mirror_fields_and_preserves_identifiers(
     ]
     db_session.add_all([
         Requirement(external_id=item.external_id, title=item.title, current_stage="development",
+                    stage_entered_at=actual - timedelta(hours=1),
                     difficulty=tier, difficulty_weight=weight, xl_split_warning=tier == "XL",
                     planned_start_date=local_start, planned_test_date=local_test,
                     local_schedule_override=True)
@@ -1149,12 +1264,14 @@ def test_batch_adopts_mirror_fields_and_preserves_identifiers(
     _update(db_session, *sources)
     rows = sorted(_queue(client), key=lambda row: row["id"])
     assert all(row["candidate_type"] == "field_conflict" for row in rows)
+    assert all(req.actual_test_at is None for req in db_session.scalars(select(Requirement)))
+    assert _resolve(client, rows[0], "apply_mirror").status_code == 200
     response = client.post("/api/v1/merge-queue/batch-resolve", json={
-        "action": "apply_mirror", "candidate_ids": [row["id"] for row in rows],
-        "expected_decisions": {row["id"]: _version(row) for row in rows},
+        "action": "apply_mirror", "candidate_ids": [row["id"] for row in rows[1:]],
+        "expected_decisions": {row["id"]: _version(row) for row in rows[1:]},
     })
     assert response.status_code == 200, response.text
-    assert response.json()["resolved_count"] == len(sources)
+    assert response.json()["resolved_count"] == len(sources) - 1
     skipped, = response.json()["plan_dates_skipped_items"]
     assert skipped["external_id"] == sources[-1].external_id and "晚于" in skipped["warning"]
     assert _queue(client) == []
@@ -1167,6 +1284,7 @@ def test_batch_adopts_mirror_fields_and_preserves_identifiers(
         assert (detail["current_stage"], detail["version_code"], detail["owner_name"]) == (
             source.stage, source.version_code, source.owner_name,
         )
+        assert detail["actual_test_at"] == actual.isoformat().replace("+00:00", "Z")
         assert (detail["difficulty"], detail["difficulty_weight"], detail["xl_split_warning"]) == (
             tier, weight, tier == "XL",
         )
@@ -1188,6 +1306,7 @@ def test_batch_apply_rejects_invalid_decision_atomically(
     valid = ScrapedRequirement(
         "#8301", "先处理的需求", "uat_test", version_code="2026.12.0", estimation="3",
         owner_account="developer-1", owner_name="开发一", project_id="p1",
+        activity_logs=[{"to_stage": "uat_test", "occurred_at": STAMP.isoformat()}],
     )
     invalid = ScrapedRequirement("#8302", "阻断整批的需求", "uat_test", project_id="p1")
     if case == "manual_review":
@@ -1196,6 +1315,7 @@ def test_batch_apply_rejects_invalid_decision_atomically(
         invalid.planned_start_date = date(2026, 12, 20)
     db_session.add_all([
         Requirement(external_id=item.external_id, title=item.title, current_stage="development",
+                    stage_entered_at=STAMP - timedelta(hours=2),
                     planned_test_date=date(2026, 12, 19))
         for item in ([valid] if case == "new_item" else [valid, invalid])
     ])
@@ -1224,6 +1344,7 @@ def test_batch_apply_rejects_invalid_decision_atomically(
     assert {row["id"] for row in _queue(client)} == set(candidate_ids)
     detail = client.get(f"/api/v1/requirements/{first['requirement_id']}").json()
     assert detail["current_stage"] == "development"
+    assert detail["actual_test_at"] is None
     assert (detail["difficulty"], detail["version_id"], detail["owner_id"]) == (None, None, None)
     assert detail["row_version"] == first["expected_local_row_version"]
     for model in (Version, UserIdentity, RequirementStageEvent):

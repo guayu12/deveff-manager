@@ -185,7 +185,11 @@ it('sends filter changes as overview query params', async () => {
 });
 
 it('renders the full overview without personal columns', async () => {
-  setup();
+  const overview = build(true);
+  for (const row of overview.flow.stages) {
+    if (row.category !== 'terminal') row.share_of_total = row.stage === 'uat_acceptance' ? 0 : 0.25;
+  }
+  setup(overview);
   expect(await screen.findByText('支付回调异常')).toBeVisible();
   const badCase = within(screen.getByRole('table', { name: 'BadCase 需求事项' }));
   expect(badCase.getByText('#9001')).toBeVisible();
@@ -195,6 +199,16 @@ it('renders the full overview without personal columns', async () => {
   expect(screen.getByRole('table', { name: '六阶段停留时长' })).toHaveTextContent('2.5 / 2 / 4.1');
   expect(screen.getByRole('table', { name: '六阶段停留时长' })).toHaveTextContent('最大等待瓶颈');
   expect(screen.getAllByText('最大等待瓶颈').length).toBeGreaterThan(1);
+  for (const [label, fill, width] of [
+    ['技术方案评审中占比 25.0%', 'bg-warn-mark', '25%'],
+    ['研发中占比 25.0%', 'bg-action', '25%'],
+    ['新建占比 25.0%', 'bg-plan-mark', '25%'],
+    ['UAT验收中占比 0.0%', 'bg-plan-mark', '0%'],
+  ]) {
+    const bar = screen.getByRole('img', { name: label }).firstElementChild;
+    expect(bar).toHaveClass(fill);
+    expect(bar).toHaveStyle({ width });
+  }
   const sev = within(screen.getByRole('table', { name: '缺陷按严重级别' }));
   expect(sev.getByText('P1').closest('tr')).toHaveTextContent('P1312');
   expect(screen.getByText('87.8%')).toBeVisible();

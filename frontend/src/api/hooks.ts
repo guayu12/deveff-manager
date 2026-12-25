@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
 import { api, ApiError } from './client';
 import type {
   DefectCreateRequest,
@@ -24,8 +25,8 @@ export const queryKeys = {
     stage?: StageName | null;
     alerts_only?: boolean;
   }) => ['workbench', 'workload', filters] as const,
-  schedule: (weeks: number, versionId?: number | null) =>
-    ['workbench', 'schedule', weeks, versionId ?? null] as const,
+  schedule: (weeks: number, versionId?: number | null, startDate?: string | null) =>
+    ['workbench', 'schedule', weeks, versionId ?? null, startDate ?? null] as const,
   timeline: (id: number) => ['requirements', id, 'timeline'] as const,
   uatSupport: (filters: {
     version_id?: number | null;
@@ -60,10 +61,10 @@ export function useWorkbenchWorkload(filters: {
   });
 }
 
-export function useWorkbenchSchedule(weeks: number, versionId?: number | null) {
+export function useWorkbenchSchedule(weeks: number, versionId?: number | null, startDate?: string | null) {
   return useQuery({
-    queryKey: queryKeys.schedule(weeks, versionId),
-    queryFn: () => api.getWorkbenchSchedule(weeks, versionId),
+    queryKey: queryKeys.schedule(weeks, versionId, startDate),
+    queryFn: () => api.getWorkbenchSchedule(weeks, versionId, startDate),
   });
 }
 
@@ -73,6 +74,36 @@ export function useRequirementTimeline(requirementId: number | null) {
     queryFn: () => api.getRequirementTimeline(requirementId!),
     enabled: requirementId !== null,
   });
+}
+
+export function useRefreshTestScheduleAtMidnight() {
+  const client = useQueryClient();
+  useEffect(() => {
+    const dayMs = 86_400_000;
+    const beijingOffset = 8 * 3_600_000;
+    const businessDay = () => Math.floor((Date.now() + beijingOffset) / dayMs);
+    let day = businessDay();
+    let timer: number;
+    const refresh = () => {
+      window.clearTimeout(timer);
+      const currentDay = businessDay();
+      if (currentDay !== day) {
+        day = currentDay;
+        void client.invalidateQueries({
+          predicate: ({ queryKey: [scope, kind, detail] }) =>
+            (scope === 'workbench' && (kind === 'schedule' || kind === 'workload')) ||
+            (scope === 'requirements' && detail === 'timeline'),
+        });
+      }
+      timer = window.setTimeout(refresh, (day + 1) * dayMs - beijingOffset - Date.now());
+    };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [client]);
 }
 
 export function useUatSupportList(filters: {
@@ -130,6 +161,7 @@ export function usePatchRequirement() {
         qc.invalidateQueries({ queryKey: ['requirements'] }),
         qc.invalidateQueries({ queryKey: ['merge-queue'] }),
         qc.invalidateQueries({ queryKey: ['workbench'] }),
+        qc.invalidateQueries({ queryKey: ['insights'] }),
       ]);
     },
   });
@@ -203,7 +235,7 @@ export function useVersions(enabled: boolean) {
 function useRefreshLedger() {
   const client = useQueryClient();
   return async () => {
-    await Promise.all(['merge-queue', 'mirror-items', 'workbench', 'requirements', 'uat-support', 'versions']
+    await Promise.all(['merge-queue', 'mirror-items', 'workbench', 'requirements', 'uat-support', 'versions', 'insights']
       .map((key) => client.invalidateQueries({ queryKey: [key] })));
   };
 }

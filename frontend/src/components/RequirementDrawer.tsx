@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Ban,
+  Pause,
   Bug,
   Clock,
   ExternalLink,
@@ -37,6 +37,9 @@ import {
 import { VersionReleaseNote } from './VersionReleaseNote';
 import { RequirementMirrorPanel } from './RequirementMirrorPanel';
 import { DifficultyBadge, StageBadge } from './StageBadge';
+
+import { TestScheduleBadge } from './TestScheduleBadge';
+import { beijingInput, describeTestDelta } from '../api/testSchedule';
 
 interface RequirementDrawerProps {
   manager?: boolean;
@@ -94,6 +97,8 @@ export function RequirementDrawer({
   const [crossTesterId, setCrossTesterId] = useState<string>('');
   const [plannedStart, setPlannedStart] = useState<string>('');
   const [plannedTest, setPlannedTest] = useState<string>('');
+  const [actualTest, setActualTest] = useState('');
+  const [actualTestEdited, setActualTestEdited] = useState(false);
   const [isBlocked, setIsBlocked] = useState<boolean>(false);
   const [blockerReason, setBlockerReason] = useState<string>('');
   const [blockerNextAction, setBlockerNextAction] = useState<string>('');
@@ -111,6 +116,12 @@ export function RequirementDrawer({
   const [defectError, setDefectError] = useState<string | null>(null);
 
   const req = data?.requirement;
+  const missingDevPlan = req && STAGE_ORDER.indexOf(req.current_stage) >= STAGE_ORDER.indexOf('uat_test')
+    ? '未记录' : '待排期';
+  const draftTestDate = actualTest.slice(0, 10);
+  const changedPlan = plannedTest !== (baseline?.planned_test_date ?? '');
+  const draftDelta = changedPlan && draftTestDate && plannedTest && (!plannedStart || plannedStart <= plannedTest)
+    ? (Date.parse(draftTestDate) - Date.parse(plannedTest)) / 86_400_000 : null;
   const tags = useRecordReworkTag();
   const [tagNote, setTagNote] = useState('');
   const [tagCode, setTagCode] = useState<ReworkTagCode>('cross_test');
@@ -176,6 +187,8 @@ export function RequirementDrawer({
     setCrossTesterId(req.cross_tester_id ? String(req.cross_tester_id) : '');
     setPlannedStart(req.planned_start_date ?? '');
     setPlannedTest(req.planned_test_date ?? '');
+    setActualTest(beijingInput(req.actual_test_at));
+    setActualTestEdited(false);
     setIsBlocked(Boolean(req.is_blocked));
     setBlockerReason(req.blocker_reason ?? '');
     setBlockerNextAction(req.blocker_next_action ?? '');
@@ -287,6 +300,10 @@ export function RequirementDrawer({
       payload.planned_test_date = nextTest;
       hasChanges = true;
     }
+    if (actualTestEdited && (actualTest === '' || actualTest !== beijingInput(baseline.actual_test_at))) {
+      payload.actual_test_at = actualTest ? `${actualTest}+08:00` : null;
+      hasChanges = true;
+    }
     if (isBlocked !== Boolean(baseline.is_blocked)) {
       payload.is_blocked = isBlocked;
       hasChanges = true;
@@ -370,15 +387,15 @@ export function RequirementDrawer({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      className="deveff-drawer text-slate-900"
+      className="deveff-drawer text-ink"
       onClose={onClose}
       {...({ closedby: 'any' } as Record<string, string>)}
     >
       {/* Header */}
-      <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+      <div className="flex items-start justify-between gap-3 border-b border-edge px-5 py-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-xs font-semibold text-slate-600">
+            <span className="font-mono text-xs font-semibold text-ink-muted">
               {req?.external_id ?? '需求详情'}
             </span>
             {req?.version_code && (
@@ -391,7 +408,7 @@ export function RequirementDrawer({
               <DifficultyBadge difficulty={req.difficulty} xlWarning={req.xl_split_warning} />
             )}
           </div>
-          <h1 id={titleId} className="mt-1.5 text-base font-semibold text-slate-900">
+          <h1 id={titleId} className="mt-1.5 text-base font-semibold text-ink">
             {req ? req.title : isLoading ? '正在加载需求详情…' : '未选择需求'}
           </h1>
         </div>
@@ -399,7 +416,7 @@ export function RequirementDrawer({
           type="button"
           onClick={() => dialogRef.current?.close()}
           aria-label="关闭需求详情抽屉"
-          className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+          className="rounded-lg p-1.5 text-ink-muted transition hover:bg-slate-100 hover:text-ink"
         >
           <X className="h-5 w-5" aria-hidden="true" />
         </button>
@@ -408,7 +425,7 @@ export function RequirementDrawer({
       {/* Scrollable Body */}
       <div className="flex-1 space-y-6 overflow-y-auto px-5 py-4">
         {isError && (
-          <div role="alert" className="rounded-lg bg-rose-50 p-3 text-xs text-rose-800">
+          <div role="alert" className="rounded-lg bg-risk-bg p-3 text-xs text-risk-ink">
             加载失败：{error instanceof Error ? error.message : '未知错误'}
           </div>
         )}
@@ -416,7 +433,7 @@ export function RequirementDrawer({
         {req && data && baseline?.id === req.id && req.id === requirementId && (
           <>
             {isDirty && baseline && req.row_version !== baseline.row_version && (
-              <div role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+              <div role="alert" className="rounded-lg bg-warn-bg p-3 text-sm text-warn-ink">
                 该需求已被其他操作更新，请刷新比对后再保存。
                 <button type="button" className="ml-2 underline"
                   onClick={() => {
@@ -435,10 +452,10 @@ export function RequirementDrawer({
                 }
               })} />}
             {/* Section 1: Shenbing Raw Summary */}
-            <section className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <section className="space-y-2.5 rounded-xl border border-edge bg-slate-50/70 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
                 <span>
-                  主开发：<strong className="text-slate-900">{req.owner_name ?? '未分配'}</strong> ·
+                  主开发：<strong className="text-ink">{req.owner_name ?? '未分配'}</strong> ·
                   当前停留{' '}
                   <strong className="tabular-nums">
                     {req.stage_dwell_workdays} 工作日 ({req.stage_dwell_hours}h)
@@ -449,7 +466,7 @@ export function RequirementDrawer({
                     href={req.source_url}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-sky-700 hover:underline"
+                    className="inline-flex items-center gap-1 text-info-ink hover:underline"
                   >
                     <span>神兵原文</span>
                     <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -467,12 +484,12 @@ export function RequirementDrawer({
                 <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
                   {req.is_blocked && (
                     <span className="inline-flex items-center gap-1 rounded bg-slate-700 px-2 py-0.5 font-medium text-white">
-                      <Ban className="h-3 w-3" aria-hidden="true" />
+                      <Pause className="h-3 w-3" aria-hidden="true" />
                       外部阻塞：{req.blocker_reason ?? '等待外部依赖'}
                     </span>
                   )}
                   {req.is_stalled && (
-                    <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 font-medium text-amber-900">
+                    <span className="inline-flex items-center gap-1 rounded bg-warn-bg px-2 py-0.5 font-medium text-warn-ink">
                       <Clock className="h-3 w-3" aria-hidden="true" />
                       {req.stall_reason ?? '分阶段工作日停滞'}
                     </span>
@@ -484,7 +501,7 @@ export function RequirementDrawer({
                     </span>
                   )}
                   {req.reopen_count > 0 && (
-                    <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-2 py-0.5 font-medium text-rose-800">
+                    <span className="inline-flex items-center gap-1 rounded bg-risk-bg px-2 py-0.5 font-medium text-risk-ink">
                       <GitPullRequestDraft className="h-3 w-3" aria-hidden="true" />
                       累计打回返工 {req.reopen_count} 次
                     </span>
@@ -496,11 +513,11 @@ export function RequirementDrawer({
             {/* Section 2: 1-Minute Difficulty Tagging, Blocker & Schedule Governance */}
             {manager ? <form onSubmit={handleSaveGovernance} className="space-y-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                <h2 className="text-xs font-semibold tracking-wide text-ink-muted uppercase">
                   五档难度评估、外部阻塞与排期治理
                 </h2>
                 {req.local_schedule_override && (
-                  <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
+                  <span className="rounded bg-info-bg px-1.5 py-0.5 text-[10px] font-medium text-info-ink">
                     本地排期优先保护
                   </span>
                 )}
@@ -518,8 +535,8 @@ export function RequirementDrawer({
                     aria-pressed={difficulty === null}
                     className={`rounded-lg border px-1.5 py-2 text-center transition ${
                       difficulty === null
-                        ? 'border-slate-900 bg-slate-900 text-white'
-                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        ? 'border-slate-900 bg-action hover:bg-action-hover active:bg-action-pressed text-white'
+                        : 'border-edge bg-white text-ink-muted hover:bg-slate-50'
                     }`}
                   >
                     <div className="text-xs font-semibold">未评估</div>
@@ -538,8 +555,8 @@ export function RequirementDrawer({
                         difficulty === tier
                           ? tier === 'XL'
                             ? 'border-orange-500 bg-orange-50 text-orange-900 ring-1 ring-orange-400'
-                            : 'border-slate-900 bg-slate-900 text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            : 'border-slate-900 bg-action hover:bg-action-hover active:bg-action-pressed text-white'
+                          : 'border-edge bg-white text-slate-700 hover:bg-slate-50'
                       }`}
                     >
                       <div className="text-xs font-semibold">{tier}</div>
@@ -549,7 +566,7 @@ export function RequirementDrawer({
                     </button>
                   ))}
                 </div>
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-ink-muted">
                   {difficulty
                     ? DIFFICULTY_META[difficulty].hint
                     : '尚未评估难度（默认不伪装为 S；建议在需求澄清出口统一确认）。'}
@@ -571,7 +588,7 @@ export function RequirementDrawer({
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block space-y-1 text-xs">
                   <span className="font-medium text-slate-700">主开发人</span>
-                  <select className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                  <select className="w-full rounded-lg border border-control bg-white px-2.5 py-1.5"
                     value={ownerId} onChange={(event) => { setOwnerId(event.target.value); markDirty(); }}>
                     <option value="">待分配</option>
                     {developers.map((dev) => <option key={dev.id} value={dev.id}>{dev.name}</option>)}
@@ -579,7 +596,7 @@ export function RequirementDrawer({
                 </label>
                 <label className="block space-y-1 text-xs">
                   <span className="font-medium text-slate-700">所属版本</span>
-                  <select className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                  <select className="w-full rounded-lg border border-control bg-white px-2.5 py-1.5"
                     value={versionId} onChange={(event) => { setVersionId(event.target.value); markDirty(); }}>
                     <option value="">暂不关联版本</option>
                     {baseline?.version_id && !(versions.data ?? []).some(
@@ -603,7 +620,7 @@ export function RequirementDrawer({
                       setStage(e.target.value as StageName);
                       markDirty();
                     }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    className="w-full rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs text-ink"
                   >
                     {STAGE_ORDER.map((s) => (
                       <option key={s} value={s}>
@@ -621,7 +638,7 @@ export function RequirementDrawer({
                       setCodeReviewerId(e.target.value);
                       markDirty();
                     }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    className="w-full rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs text-ink"
                   >
                     <option value="">未指定</option>
                     {developers.map((dev) => (
@@ -640,7 +657,7 @@ export function RequirementDrawer({
                       setCrossTesterId(e.target.value);
                       markDirty();
                     }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    className="w-full rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs text-ink"
                   >
                     <option value="">未指定</option>
                     {developers.map((dev) => (
@@ -662,7 +679,7 @@ export function RequirementDrawer({
                       setPlannedStart(e.target.value);
                       markDirty();
                     }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                    className="w-full rounded-lg border border-control bg-white px-2 py-1.5 text-xs"
                   />
                 </label>
                 <label className="block space-y-1 text-xs">
@@ -674,15 +691,44 @@ export function RequirementDrawer({
                       setPlannedTest(e.target.value);
                       markDirty();
                     }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                    className="w-full rounded-lg border border-control bg-white px-2 py-1.5 text-xs"
                   />
                 </label>
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-edge p-3 text-xs">
+                <label className="block space-y-1">
+                  <span className="font-medium text-ink">首次实际提测时间（北京时间）</span>
+                  <input type="datetime-local" step={1} value={actualTest}
+                    onChange={(event) => {
+                      setActualTest(event.target.value);
+                      setActualTestEdited(true);
+                      markDirty();
+                    }}
+                    className="block w-full rounded-lg border border-control bg-white px-2 py-1.5 sm:w-auto" />
+                </label>
+                <button type="button" className="text-info-ink underline" onClick={() => {
+                  setActualTest('');
+                  setActualTestEdited(true);
+                  markDirty();
+                }}>清空实际时间</button>
+                <p className="text-ink-muted">修改影响首次提测与复盘。阶段和原流转记录沿用现有值。</p>
+                {actualTestEdited && !actualTest && <p className="text-warn-ink">本次保存将明确留空。</p>}
+                {draftTestDate && plannedStart && draftTestDate < plannedStart && (
+                  <p className="text-warn-ink">实际提测早于计划开始，请核对时间。</p>
+                )}
+                {draftDelta !== null && <p className="text-info-ink">改期预览：{describeTestDelta(draftDelta)}</p>}
+                {req.test_schedule && <TestScheduleBadge value={req.test_schedule} time seconds
+                  stagePending={missingDevPlan === '待排期'} />}
+                {req.initial_test_delta_days != null && (
+                  <p className="text-ink-muted">初始计划 {req.initial_planned_test_date} · {describeTestDelta(req.initial_test_delta_days)}</p>
+                )}
               </div>
 
               <VersionReleaseNote code={releaseCode} date={releaseDate} />
 
               {/* External blocker controls */}
-              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
+              <div className="space-y-2.5 rounded-xl border border-edge bg-slate-50/70 p-3 text-xs">
                 <div className="flex flex-wrap items-center gap-4">
                   <label className="inline-flex items-center gap-1.5 font-medium text-slate-800">
                     <input
@@ -692,7 +738,7 @@ export function RequirementDrawer({
                         setIsBlocked(e.target.checked);
                         markDirty();
                       }}
-                      className="rounded border-slate-300"
+                      className="rounded border-control"
                     />
                     <span>标记「外部阻塞」（下次复查日前暂停停滞告警）</span>
                   </label>
@@ -708,7 +754,7 @@ export function RequirementDrawer({
                         markDirty();
                       }}
                       placeholder="阻塞原因（如：等业务/数仓口径确认）"
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs sm:col-span-2"
+                      className="rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs sm:col-span-2"
                     />
                     <input
                       type="date"
@@ -718,7 +764,7 @@ export function RequirementDrawer({
                         setBlockerNextCheckDate(e.target.value);
                         markDirty();
                       }}
-                      className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                      className="rounded-lg border border-control bg-white px-2 py-1.5 text-xs"
                     />
                     <input
                       type="text"
@@ -728,7 +774,7 @@ export function RequirementDrawer({
                         markDirty();
                       }}
                       placeholder="下一步跟进动作与责任人"
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs sm:col-span-3"
+                      className="rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs sm:col-span-3"
                     />
                   </div>
                 )}
@@ -744,27 +790,27 @@ export function RequirementDrawer({
                     markDirty();
                   }}
                   placeholder="例如：交叉测试打回原因或排期调整说明"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="w-full rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs"
                 />
               </label>
 
               {saveError && (
                 <div
                   role="alert"
-                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+                  className="rounded-lg border border-risk-mark bg-risk-bg px-3 py-2 text-xs text-risk-ink"
                 >
                   保存失败：{saveError}
                 </div>
               )}
 
               <div className="flex items-center justify-between gap-3">
-                <span aria-live="polite" className="text-xs text-emerald-700">
+                <span aria-live="polite" className="text-xs text-success-ink">
                   {saveMessage ?? ''}
                 </span>
                 <button
                   type="submit"
                   disabled={patchReq.isPending || tags.isPending}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-action hover:bg-action-hover active:bg-action-pressed px-3.5 py-1.5 text-xs font-medium text-white transition disabled:opacity-60"
                 >
                   <Save className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{patchReq.isPending ? '保存中…' : '保存治理变更'}</span>
@@ -774,15 +820,24 @@ export function RequirementDrawer({
               <section aria-label="需求排期" className="grid gap-1 text-xs text-slate-700 sm:grid-cols-2">
                 <p>所属版本：{req.version_code ?? '未分配'}</p>
                 <p>难度：{req.difficulty ?? '未评估'}</p>
-                <p>计划开始：{req.planned_start_date ?? '待排期'}</p>
-                <p>计划提测：{req.planned_test_date ?? '待排期'}</p>
+                <p>计划开始：{req.planned_start_date ?? missingDevPlan}</p>
+                <p>计划提测：{req.planned_test_date ?? missingDevPlan}</p>
                 <p>计划上线：{req.planned_release_date ?? '待排期'}</p>
                 <p>评审：{req.code_reviewer_name ?? '未分配'} · 交叉测试：{req.cross_tester_name ?? '未分配'}</p>
+                {req.test_schedule && (
+                  <div className="sm:col-span-2">
+                    <span className="mr-2 font-medium text-ink">首次提测（北京时间）</span>
+                    <TestScheduleBadge value={req.test_schedule} time seconds stagePending={missingDevPlan === '待排期'} />
+                    {req.initial_test_delta_days != null && <p className="text-ink-muted">
+                      初始计划 {req.initial_planned_test_date} · {describeTestDelta(req.initial_test_delta_days)}
+                    </p>}
+                  </div>
+                )}
               </section>
             )}
 
-            <section aria-label="返工标签（快捷记录）" className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-              <h2 className="font-semibold text-slate-900">返工标签（快捷记录）</h2>
+            <section aria-label="返工标签（快捷记录）" className="space-y-2 rounded-xl border border-edge bg-slate-50 p-3 text-xs">
+              <h2 className="font-semibold text-ink">返工标签（快捷记录）</h2>
               {manager && <>
               <div className="flex flex-wrap gap-1.5">
                 {(Object.keys(REWORK_TAGS) as ReworkTagCode[]).map((tag) => (
@@ -790,7 +845,7 @@ export function RequirementDrawer({
                     type="button" key={tag} aria-pressed={tagCode === tag}
                     onClick={() => setTagCode(tag)}
                     className={`rounded-md border px-2 py-1.5 ${tagCode === tag
-                      ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-700'}`}
+                      ? 'border-slate-800 bg-slate-800 text-white' : 'border-control bg-white text-slate-700'}`}
                   >
                     {REWORK_TAGS[tag]} ×{req?.rework_tag_counts?.[tag] ?? 0}
                   </button>
@@ -800,29 +855,29 @@ export function RequirementDrawer({
                 <input
                   aria-label="返工备注（选填）" placeholder="返工备注（选填）" maxLength={280}
                   value={tagNote} onChange={(event) => setTagNote(event.target.value)}
-                  className="min-w-32 grow rounded-md border border-slate-300 bg-white px-2 py-1.5"
+                  className="min-w-32 grow rounded-md border border-control bg-white px-2 py-1.5"
                 />
                 <button
                   type="button" disabled={tags.isPending || patchReq.isPending}
                   onClick={() => saveTag()}
-                  className="rounded-md bg-slate-900 px-2.5 py-1.5 font-medium text-white disabled:opacity-50"
+                  className="rounded-md bg-action hover:bg-action-hover active:bg-action-pressed px-2.5 py-1.5 font-medium text-white disabled:opacity-50"
                 >
                   + 记一次返工
                 </button>
               </div>
               {tags.error && tags.variables?.id === requirementId
-                && <p role="alert" className="text-rose-700">{tags.error.message}</p>}
+                && <p role="alert" className="text-risk-ink">{tags.error.message}</p>}
               {tagStatus && <p role="status" className="text-emerald-800">{tagStatus}</p>}
               </>}
               {tagRecords.length > 0 && (
                 <ul className="max-h-44 space-y-1 overflow-y-auto">
                   {[...tagRecords].reverse().map((record) => (
-                    <li key={record.id} className="flex flex-wrap items-center gap-x-2 border-t border-slate-200 py-1.5">
+                    <li key={record.id} className="flex flex-wrap items-center gap-x-2 border-t border-edge py-1.5">
                       <span className="font-medium">{REWORK_TAGS[record.tag]}</span>
                       <time dateTime={record.recorded_at}>
                         {new Date(record.recorded_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
                       </time>
-                      {record.note && <span className="min-w-0 break-words text-slate-600">{record.note}</span>}
+                      {record.note && <span className="min-w-0 break-words text-ink-muted">{record.note}</span>}
                       {manager && latestByTag.get(record.tag)?.id === record.id && (
                         <button
                           type="button" disabled={tags.isPending || patchReq.isPending}
@@ -840,8 +895,8 @@ export function RequirementDrawer({
             </section>
 
             {/* Stage durations and append-only timeline */}
-            <section className="space-y-3 border-t border-slate-200 pt-4">
-              <h2 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
+            <section className="space-y-3 border-t border-edge pt-4">
+              <h2 className="text-xs font-semibold tracking-wide text-ink-muted uppercase">
                 六阶段停留耗时与流转时间线（Append-Only）
               </h2>
 
@@ -851,8 +906,8 @@ export function RequirementDrawer({
                     key={s}
                     className={`rounded-lg border px-1.5 py-2 ${
                       req.current_stage === s
-                        ? 'border-slate-900 bg-slate-900 text-white'
-                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                        ? 'border-slate-900 bg-action hover:bg-action-hover active:bg-action-pressed text-white'
+                        : 'border-edge bg-slate-50 text-slate-700'
                     }`}
                   >
                     <div className="text-xs font-semibold">
@@ -865,7 +920,7 @@ export function RequirementDrawer({
                 ))}
               </div>
 
-              <ol className="space-y-2 border-l-2 border-slate-200 pl-3.5">
+              <ol className="space-y-2 border-l-2 border-edge pl-3.5">
                 {data.events.map((ev) => {
                   const isReopen = ev.event_type === 'reopen';
                   return (
@@ -873,13 +928,13 @@ export function RequirementDrawer({
                       <span
                         aria-hidden="true"
                         className={`absolute -left-[19px] top-1.5 h-2.5 w-2.5 rounded-full ring-2 ring-white ${
-                          isReopen ? 'bg-rose-500' : 'bg-slate-400'
+                          isReopen ? 'bg-risk-mark' : 'bg-slate-400'
                         }`}
                       />
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
                           className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                            isReopen ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-700'
+                            isReopen ? 'bg-risk-bg text-risk-ink' : 'bg-slate-100 text-slate-700'
                           }`}
                         >
                           {isReopen ? '打回返工' : ev.event_type}
@@ -890,8 +945,8 @@ export function RequirementDrawer({
                             : ''}
                           {STAGE_LABELS[ev.to_stage as StageName] ?? ev.to_stage}
                         </span>
-                        <span className="text-[10px] text-slate-400">({ev.source})</span>
-                        <span className="ml-auto font-mono text-[10px] text-slate-400">
+                        <span className="text-[10px] text-ink-muted">({ev.source})</span>
+                        <span className="ml-auto font-mono text-[10px] text-ink-muted">
                           {new Date(ev.occurred_at).toLocaleString('zh-CN', {
                             month: '2-digit',
                             day: '2-digit',
@@ -901,7 +956,7 @@ export function RequirementDrawer({
                           })}
                         </span>
                       </div>
-                      {ev.note && <p className="mt-0.5 text-[11px] text-slate-600">{ev.note}</p>}
+                      {ev.note && <p className="mt-0.5 text-[11px] text-ink-muted">{ev.note}</p>}
                     </li>
                   );
                 })}
@@ -909,9 +964,9 @@ export function RequirementDrawer({
             </section>
 
             {/* Section 4: Quality Defects & Hotfix Logger */}
-            <section className="space-y-3 border-t border-slate-200 pt-4">
+            <section className="space-y-3 border-t border-edge pt-4">
               <div className="flex items-center justify-between">
-                <h2 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                <h2 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-ink-muted uppercase">
                   <Bug className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>返工与上线质量缺陷（{data.defects.length}）</span>
                 </h2>
@@ -919,14 +974,14 @@ export function RequirementDrawer({
 
               {manager && <form
                 onSubmit={handleCreateDefect}
-                className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3"
+                className="space-y-2.5 rounded-xl border border-edge bg-slate-50/70 p-3"
               >
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   <select
                     aria-label="缺陷发现阶段"
                     value={defectStage}
                     onChange={(e) => setDefectStage(e.target.value as DefectStageFound)}
-                    className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                    className="rounded-lg border border-control bg-white px-2 py-1.5 text-xs"
                   >
                     {(Object.keys(DEFECT_STAGE_LABELS) as DefectStageFound[]).map((key) => (
                       <option key={key} value={key}>
@@ -939,7 +994,7 @@ export function RequirementDrawer({
                     aria-label="缺陷严重级别"
                     value={defectSeverity}
                     onChange={(e) => setDefectSeverity(e.target.value as DefectSeverity)}
-                    className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                    className="rounded-lg border border-control bg-white px-2 py-1.5 text-xs"
                   >
                     {(['P0', 'P1', 'P2', 'P3'] as DefectSeverity[]).map((sev) => (
                       <option key={sev} value={sev}>
@@ -952,7 +1007,7 @@ export function RequirementDrawer({
                     aria-label="缺陷发现人"
                     value={defectReporterId}
                     onChange={(e) => setDefectReporterId(e.target.value)}
-                    className="col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs sm:col-span-1"
+                    className="col-span-2 rounded-lg border border-control bg-white px-2 py-1.5 text-xs sm:col-span-1"
                   >
                     <option value="">发现人（可选）</option>
                     {developers.map((d) => (
@@ -971,12 +1026,12 @@ export function RequirementDrawer({
                     value={defectTitle}
                     onChange={(e) => setDefectTitle(e.target.value)}
                     placeholder="登记关键缺陷（优先 UAT / 生产逃逸与 P0/P1 阻断问题）"
-                    className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    className="flex-1 rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs"
                   />
                   <button
                     type="submit"
                     disabled={createDefect.isPending}
-                    className="shrink-0 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-rose-700 disabled:opacity-60"
+                    className="shrink-0 rounded-lg bg-action px-3 py-1.5 text-xs font-medium text-white transition hover:bg-action-hover active:bg-action-pressed disabled:opacity-60"
                   >
                     登记缺陷
                   </button>
@@ -987,13 +1042,13 @@ export function RequirementDrawer({
                     type="checkbox"
                     checked={defectIsHotfix}
                     onChange={(e) => setDefectIsHotfix(e.target.checked)}
-                    className="rounded border-slate-300"
+                    className="rounded border-control"
                   />
                   <span>标记为生产热修关联缺陷（Hotfix，留存供 Phase 2 上线质量复盘）</span>
                 </label>
 
                 {defectError && (
-                  <div role="alert" className="rounded bg-rose-50 px-2.5 py-1.5 text-xs text-rose-800">
+                  <div role="alert" className="rounded bg-risk-bg px-2.5 py-1.5 text-xs text-risk-ink">
                     {defectError}
                   </div>
                 )}
@@ -1003,20 +1058,20 @@ export function RequirementDrawer({
                 {data.defects.map((defect) => (
                   <li
                     key={defect.id}
-                    className="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs"
+                    className="flex items-start justify-between gap-2 rounded-lg border border-edge bg-white p-2.5 text-xs"
                   >
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
                           className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                             defect.severity === 'P0' || defect.severity === 'P1'
-                              ? 'bg-rose-100 text-rose-800'
+                              ? 'bg-risk-bg text-risk-ink'
                               : 'bg-slate-100 text-slate-700'
                           }`}
                         >
                           {defect.severity}
                         </span>
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-ink-muted">
                           {DEFECT_STAGE_LABELS[defect.stage_found] ?? defect.stage_found}
                         </span>
                         {defect.is_hotfix && (
@@ -1024,9 +1079,9 @@ export function RequirementDrawer({
                             Hotfix
                           </span>
                         )}
-                        <span className="font-medium text-slate-900">{defect.title}</span>
+                        <span className="font-medium text-ink">{defect.title}</span>
                       </div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="text-[11px] text-ink-muted">
                         发现人：{defect.reporter_name ?? '未记录'} · 责任开发：
                         {defect.assignee_name ?? '未指定'}
                       </div>
@@ -1039,7 +1094,7 @@ export function RequirementDrawer({
                       onChange={(e) =>
                         handlePatchDefect(defect.id, e.target.value as DefectStatus)
                       }
-                      className="shrink-0 rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[11px] text-slate-700"
+                      className="shrink-0 rounded border border-edge bg-slate-50 px-1.5 py-1 text-[11px] text-slate-700"
                     >
                       {(Object.keys(DEFECT_STATUS_LABELS) as DefectStatus[]).map((st) => (
                         <option key={st} value={st}>

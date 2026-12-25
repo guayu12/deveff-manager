@@ -88,27 +88,27 @@ export function UatSupportPanel({
     <div className="space-y-4">
       {/* KPI summary (computed before status filter) */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
-          <div className="text-xs text-slate-500">待支持</div>
-          <div className="mt-1 text-xl font-semibold text-amber-700 tabular-nums">
+        <div className="rounded-xl border border-edge bg-white p-3.5 shadow-xs">
+          <div className="text-xs text-ink-muted">待支持</div>
+          <div className="mt-1 text-xl font-semibold text-warn-ink tabular-nums">
             {data?.open_count ?? 0}
           </div>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
-          <div className="text-xs text-slate-500">支持中</div>
-          <div className="mt-1 text-xl font-semibold text-indigo-700 tabular-nums">
+        <div className="rounded-xl border border-edge bg-white p-3.5 shadow-xs">
+          <div className="text-xs text-ink-muted">支持中</div>
+          <div className="mt-1 text-xl font-semibold text-info-ink tabular-nums">
             {data?.in_progress_count ?? 0}
           </div>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
-          <div className="text-xs text-slate-500">已完成</div>
-          <div className="mt-1 text-xl font-semibold text-emerald-700 tabular-nums">
+        <div className="rounded-xl border border-edge bg-white p-3.5 shadow-xs">
+          <div className="text-xs text-ink-muted">已完成</div>
+          <div className="mt-1 text-xl font-semibold text-success-ink tabular-nums">
             {data?.resolved_count ?? 0}
           </div>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
-          <div className="text-xs text-slate-500">预估累计工时</div>
-          <div className="mt-1 text-xl font-semibold text-slate-900 tabular-nums">
+        <div className="rounded-xl border border-edge bg-white p-3.5 shadow-xs">
+          <div className="text-xs text-ink-muted">预估累计工时</div>
+          <div className="mt-1 text-xl font-semibold text-ink tabular-nums">
             {data?.total_estimated_hours ?? 0}h
           </div>
         </div>
@@ -117,10 +117,10 @@ export function UatSupportPanel({
       {/* Quick Create Form */}
       {manager && <form
         onSubmit={handleCreate}
-        className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
+        className="space-y-3 rounded-xl border border-edge bg-white p-4 shadow-xs"
       >
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-          <Headset className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+          <Headset className="h-4 w-4 text-info-ink" aria-hidden="true" />
           <span>新增 UAT 测试支持工作项（状态标记为「已完成」后自动计入支持人非编码协同贡献）</span>
         </div>
 
@@ -132,14 +132,14 @@ export function UatSupportPanel({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="例如：v2.14 银联 UAT 测试仿真造数与异常日志排查"
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs md:col-span-3"
+            className="rounded-lg border border-control bg-white px-3 py-1.5 text-xs md:col-span-3"
           />
 
           <select
             aria-label="UAT 支持类型"
             value={category}
             onChange={(e) => setCategory(e.target.value as UatSupportCategory)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            className="rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs"
           >
             {CATEGORIES.map((c) => (
               <option key={c} value={c}>
@@ -152,7 +152,7 @@ export function UatSupportPanel({
             aria-label="优先级"
             value={priority}
             onChange={(e) => setPriority(e.target.value as DefectSeverity)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            className="rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs"
           >
             {(['P0', 'P1', 'P2', 'P3'] as DefectSeverity[]).map((p) => (
               <option key={p} value={p}>
@@ -165,7 +165,7 @@ export function UatSupportPanel({
             aria-label="所属版本"
             value={versionId}
             onChange={(e) => setVersionId(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            className="rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs"
           >
             <option value="">版本（默认当前筛选）</option>
             {versions.map((v) => (
@@ -181,7 +181,7 @@ export function UatSupportPanel({
             aria-label="支持开发人"
             value={assigneeId}
             onChange={(e) => setAssigneeId(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs md:col-span-2"
+            className="rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs md:col-span-2"
           >
             <option value="">指派支持开发人（可选）</option>
             {developers.map((d) => (
@@ -196,7 +196,7 @@ export function UatSupportPanel({
             value={requesterName}
             onChange={(e) => setRequesterName(e.target.value)}
             placeholder="业务/UAT 提单人"
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            className="rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs"
           />
 
           <input
@@ -208,7 +208,7 @@ export function UatSupportPanel({
             onChange={(e) => setEstimatedHours(e.target.value)}
             aria-label="预估工时(小时)"
             placeholder="预估工时(h)"
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            className="rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs"
           />
 
           <input
@@ -216,13 +216,13 @@ export function UatSupportPanel({
             value={plannedDate}
             onChange={(e) => setPlannedDate(e.target.value)}
             aria-label="计划支持日期"
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            className="rounded-lg border border-control bg-white px-2.5 py-1.5 text-xs"
           />
 
           <button
             type="submit"
             disabled={createMut.isPending}
-            className="inline-flex items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-700 disabled:opacity-60"
+            className="inline-flex items-center justify-center gap-1 rounded-lg bg-action px-3 py-1.5 text-xs font-medium text-white transition hover:bg-action-hover active:bg-action-pressed disabled:opacity-60"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>登记支持项</span>
@@ -230,16 +230,16 @@ export function UatSupportPanel({
         </div>
 
         {actionError && (
-          <div role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800">
+          <div role="alert" className="rounded-lg bg-risk-bg px-3 py-2 text-xs text-risk-ink">
             操作失败：{actionError}
           </div>
         )}
       </form>}
 
       {/* Filter & List */}
-      <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-          <span className="text-sm font-semibold text-slate-900">
+      <div className="rounded-xl border border-edge bg-white shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-edge px-4 py-3">
+          <span className="text-sm font-semibold text-ink">
             UAT 测试支持工作项列表（{data?.items.length ?? 0}）
           </span>
           <div className="flex items-center gap-1.5 text-xs">
@@ -247,7 +247,7 @@ export function UatSupportPanel({
               type="button"
               onClick={() => setStatusFilter('')}
               className={`rounded-md px-2.5 py-1 font-medium ${
-                statusFilter === '' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
+                statusFilter === '' ? 'bg-action hover:bg-action-hover active:bg-action-pressed text-white' : 'bg-slate-100 text-slate-700'
               }`}
             >
               全部
@@ -258,7 +258,7 @@ export function UatSupportPanel({
                 type="button"
                 onClick={() => setStatusFilter(st)}
                 className={`rounded-md px-2.5 py-1 font-medium ${
-                  statusFilter === st ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
+                  statusFilter === st ? 'bg-action hover:bg-action-hover active:bg-action-pressed text-white' : 'bg-slate-100 text-slate-700'
                 }`}
               >
                 {UAT_STATUS_LABELS[st]}
@@ -269,14 +269,14 @@ export function UatSupportPanel({
 
         <div className="divide-y divide-slate-200/80">
           {listQuery.isError ? (
-            <div role="alert" className="p-6 text-center text-xs text-rose-700">
+            <div role="alert" className="p-6 text-center text-xs text-risk-ink">
               加载 UAT 支持项失败：
               {listQuery.error instanceof Error ? listQuery.error.message : '未知错误'}
             </div>
           ) : listQuery.isLoading ? (
-            <div className="p-6 text-center text-xs text-slate-500">正在加载 UAT 支持项…</div>
+            <div className="p-6 text-center text-xs text-ink-muted">正在加载 UAT 支持项…</div>
           ) : !data || data.items.length === 0 ? (
-            <div className="p-6 text-center text-xs text-slate-400">暂无 UAT 测试支持工作项</div>
+            <div className="p-6 text-center text-xs text-ink-muted">暂无 UAT 测试支持工作项</div>
           ) : (
             data.items.map((item) => (
               <div
@@ -287,14 +287,14 @@ export function UatSupportPanel({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                        item.priority === 'P0' || item.priority === 'P1'
-                          ? 'bg-rose-100 text-rose-800'
+                        (item.priority === 'P0' || item.priority === 'P1') && item.status !== 'resolved'
+                          ? 'bg-risk-bg text-risk-ink'
                           : 'bg-slate-100 text-slate-700'
                       }`}
                     >
                       {item.priority}
                     </span>
-                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">
+                    <span className="rounded bg-info-bg px-1.5 py-0.5 text-[10px] font-medium text-info-ink">
                       {UAT_CATEGORY_LABELS[item.category]}
                     </span>
                     {item.version_code && (
@@ -306,15 +306,15 @@ export function UatSupportPanel({
                       <button
                         type="button"
                         onClick={() => onSelectRequirement(item.requirement_id!)}
-                        className="rounded bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 hover:underline"
+                        className="rounded bg-info-bg px-1.5 py-0.5 font-mono text-[10px] font-medium text-info-ink hover:underline"
                       >
                         {item.requirement_code}
                       </button>
                     )}
-                    <span className="font-medium text-slate-900">{item.title}</span>
+                    <span className="font-medium text-ink">{item.title}</span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-ink-muted tabular-nums">
                     <span>支持人：{item.assignee_name ?? '待指派'}</span>
                     <span>提单方：{item.requester_name || '未填'}</span>
                     <span className="inline-flex items-center gap-0.5">
@@ -323,7 +323,7 @@ export function UatSupportPanel({
                     </span>
                     {item.planned_date && <span>计划日：{item.planned_date}</span>}
                     {item.status === 'resolved' && (
-                      <span className="inline-flex items-center gap-0.5 text-emerald-700">
+                      <span className="inline-flex items-center gap-0.5 text-success-ink">
                         <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                         已完成
                       </span>
@@ -336,14 +336,18 @@ export function UatSupportPanel({
                   value={item.status}
                   disabled={patchMut.isPending}
                   onChange={(e) => handlePatchStatus(item.id, e.target.value as UatSupportStatus)}
-                  className="shrink-0 rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-800"
+                  className="shrink-0 rounded-lg border border-control bg-slate-50 px-2 py-1 text-xs font-medium text-slate-800"
                 >
                   {STATUSES.map((st) => (
                     <option key={st} value={st}>
                       {UAT_STATUS_LABELS[st]}
                     </option>
                   ))}
-                </select> : <span className="text-xs">{UAT_STATUS_LABELS[item.status]}</span>}
+                </select> : item.status !== 'resolved' && (
+                  <span className={`rounded px-1.5 py-0.5 text-xs ${item.status === 'in_progress' ? 'state-info' : 'state-warn'}`}>
+                    {UAT_STATUS_LABELS[item.status]}
+                  </span>
+                )}
               </div>
             ))
           )}

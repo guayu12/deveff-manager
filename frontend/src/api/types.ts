@@ -200,6 +200,19 @@ export interface UatSupportPatchRequest {
   description?: string;
 }
 
+export interface TestScheduleStatus {
+  status: 'pending' | 'unrecorded' | 'recorded' | 'due' | 'overdue' | 'early' | 'late' | 'on_time';
+  planned_date: string | null;
+  actual_test_at?: string | null;
+  planned_days?: number | null;
+  elapsed_days?: number | null;
+  returned_from_uat?: boolean;
+  actual_date: string | null;
+  days: number;
+  segment_start: string | null;
+  segment_end: string | null;
+}
+
 export interface WorkloadRequirementItem extends ReworkTags {
   id: number;
   external_id: string;
@@ -228,6 +241,7 @@ export interface WorkloadRequirementItem extends ReworkTags {
   cross_tester_name: string | null;
   planned_start_date: string | null;
   planned_test_date: string | null;
+  test_schedule: TestScheduleStatus | null;
   planned_release_date: string | null;
   actual_release_date: string | null;
 }
@@ -259,6 +273,7 @@ export interface WorkbenchWorkloadResponse {
   overloaded_developer_count: number;
   stalled_requirement_count: number;
   blocked_requirement_count: number;
+  unassigned_requirements: WorkloadRequirementItem[];
 }
 
 export interface ScheduleVersionMeta {
@@ -266,7 +281,6 @@ export interface ScheduleVersionMeta {
   code: string;
   name: string;
   status: VersionStatus;
-  color_key: string;
   planned_freeze_date: string | null;
   planned_release_date: string | null;
 }
@@ -277,7 +291,6 @@ export interface ScheduleBarItem {
   title: string;
   version_id: number | null;
   version_code: string | null;
-  color_key: string;
   current_stage: StageName;
   difficulty: DifficultyTier | null;
   xl_split_warning: boolean;
@@ -291,6 +304,7 @@ export interface ScheduleBarItem {
   release_date?: string | null;
   is_date_inherited: boolean;
   has_overlap_conflict: boolean;
+  test_schedule: TestScheduleStatus | null;
 }
 
 export interface UnscheduledRequirementItem {
@@ -302,16 +316,30 @@ export interface UnscheduledRequirementItem {
   current_stage: StageName;
   difficulty: DifficultyTier | null;
   reason: string;
+  test_schedule: TestScheduleStatus | null;
+}
+
+export interface ScheduleFirstTestItem {
+  requirement_id: number;
+  external_id: string;
+  title: string;
+  version_code: string | null;
+  current_stage: StageName;
+  first_plan_start: string | null;
+  first_plan_end: string | null;
+  test_schedule: TestScheduleStatus;
 }
 
 export interface DeveloperScheduleRow {
-  developer: DeveloperBrief;
+  developer: DeveloperBrief | null;
   spanning_version_count: number;
   released_to_uat_count?: number;
   has_parallel_version_conflict: boolean;
   conflict_pairs: string[];
   bars: ScheduleBarItem[];
+  scheduled_count: number;
   unscheduled_items: UnscheduledRequirementItem[];
+  first_tests: ScheduleFirstTestItem[];
 }
 
 export interface WorkbenchScheduleResponse {
@@ -382,6 +410,9 @@ export interface RequirementDetailResponse extends ReworkTags {
   cross_tester_name: string | null;
   planned_start_date: string | null;
   planned_test_date: string | null;
+  test_schedule: TestScheduleStatus | null;
+  actual_test_at?: string | null;
+  initial_test_delta_days?: number | null;
   planned_release_date: string | null;
   initial_planned_start_date?: string | null;
   initial_planned_test_date?: string | null;
@@ -412,6 +443,7 @@ export interface RequirementPatchRequest {
   cross_tester_id?: number | null;
   planned_start_date?: string | null;
   planned_test_date?: string | null;
+  actual_test_at?: string | null;
   actual_release_date?: string | null;
   current_stage?: StageName;
   is_blocked?: boolean;

@@ -36,6 +36,13 @@ def database_path(settings: Settings) -> Path:
     return Path(url.database)
 
 
+def upgrade_schema(settings: Settings) -> None:
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", settings.resolved_database_url.replace("%", "%%"))
+    command.upgrade(cfg, "head")
+
+
 def initialize(settings: Settings, terminal: TextIO | None) -> bool:
     path = database_path(settings)
     if path.exists():
@@ -54,10 +61,7 @@ def initialize(settings: Settings, terminal: TextIO | None) -> bool:
         raise RuntimeError("Initial setup requires a terminal to show the password once")
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
-    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", settings.resolved_database_url.replace("%", "%%"))
-    command.upgrade(cfg, "head")
+    upgrade_schema(settings)
 
     password = secrets.token_urlsafe(20)
     password_hash = hash_password(password)
@@ -114,6 +118,14 @@ def lifecycle(action: str, state_dir: Path, settings: Settings) -> int:
         if action == "status":
             print(f"运行中 · PID {pid}" if pid is not None else "已停止")
             return 0 if pid is not None else 1
+        if action == "migrate":
+            if pid is not None:
+                raise RuntimeError("请先停止本实例再升级数据库。")
+            if not database_path(settings).is_file():
+                raise RuntimeError("未找到已有数据库。新库请使用 init。")
+            upgrade_schema(settings)
+            print("数据库已升级至当前版本")
+            return 0
         if action == "stop":
             if pid is not None:
                 with suppress(ProcessLookupError):
@@ -164,7 +176,9 @@ def lifecycle(action: str, state_dir: Path, settings: Settings) -> int:
 def main() -> int:
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["init", "start", "stop", "status", "backup-db", "serve"])
+    parser.add_argument("action", choices=[
+        "init", "migrate", "start", "stop", "status", "backup-db", "serve",
+    ])
     parser.add_argument("argument", nargs="?")
     args = parser.parse_args()
     settings = get_settings()
